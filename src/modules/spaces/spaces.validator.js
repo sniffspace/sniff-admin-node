@@ -94,6 +94,26 @@ module.exports = {
     to: day("To"),
     search: searchField.pattern(/^[^<>]*$/).messages({ "string.max": "Search can be up to 100 characters.", "string.pattern.base": "Search can't contain < or >." }),
   }).custom((v, h) => (v.from && v.to && v.from > v.to ? h.message("“From” must be on or before “To”.") : v)),
+  /* Space logs: the old page's three filters. */
+  logs: Joi.object({
+    page,
+    per_page: perPage,
+    /* The shared table always sends these; the log has one order (newest first) and no free search, so they are dropped. */
+    sort: Joi.any().strip(),
+    order: Joi.any().strip(),
+    search: Joi.any().strip(),
+    space_no: Joi.number().integer().min(1).max(2147483647).messages({ "number.base": "Space number must be a whole number.", "number.integer": "Space number must be a whole number.", "number.min": "Space number must be 1 or more.", "number.max": "That space number is too large." }),
+    space_name: Joi.string().trim().max(100).pattern(/^[^<>]*$/).allow("").messages({ "string.max": "Space name can be up to 100 characters.", "string.pattern.base": "Space name can't contain < or >." }),
+    date: Joi.string()
+      .trim()
+      .pattern(/^\d{4}-\d{2}-\d{2}$/)
+      .custom((value, helpers) => {
+        const [y, m, d] = value.split("-").map(Number);
+        const real = new Date(Date.UTC(y, m - 1, d));
+        return y >= 1900 && real.getUTCFullYear() === y && real.getUTCMonth() === m - 1 && real.getUTCDate() === d ? value : helpers.message("Day must be a real date, like 2026-11-30.");
+      })
+      .messages({ "string.pattern.base": "Day must be a real date, like 2026-11-30." }),
+  }),
   history: Joi.object({
     page,
     per_page: perPage,

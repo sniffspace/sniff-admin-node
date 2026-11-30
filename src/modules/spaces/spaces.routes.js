@@ -34,6 +34,9 @@ router.get("/new/owners", requirePermission("spaces.edit"), validate(couponsVali
 router.post("/", requirePermission("spaces.edit"), validate(editValidator.create), controller.create);
 router.post("/new/photos/:ownerId", requirePermission("spaces.edit"), validate(v.ownerParam, "params"), onePhoto, controller.uploadNewPhoto);
 
+/* Space logs (myAdmin's space_log page): the site log's space entries. Declared before /:id. */
+router.get("/logs", requirePermission("spaces.view"), validate(v.logs, "query"), controller.logs);
+
 router.get("/:id", requirePermission("spaces.view"), validate(v.idParam, "params"), controller.getOne);
 
 /* Edit: the stored values with the app's choices, the save, and one-photo uploads stored on Save. */

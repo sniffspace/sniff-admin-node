@@ -96,6 +96,10 @@ const ACTIONS = Object.freeze({
     ["mod_admindiscount", "delete_discount"],
   ],
   "gift_cards.delete": [],
+  /* Media = myAdmin's newsroom module (owner, 30 Nov 2026). */
+  "media.view": [["mod_newsroom", "newsroom_list"]],
+  "media.edit": [["mod_newsroom", "newsroom_edit"], ["mod_newsroom", "change_status"], ["mod_newsroom", "delete_newsroom"]],
+
   "alerts.view": [["mod_spacealert", "admin_alert_list"]],
   "alerts.edit": [],
   "incidents.list": [["mod_admininjuryreport","report_list"]],

@@ -11,6 +11,7 @@ const cancelOnly = require("./bookings.cancelonly");
 const refundBooking = require("./bookings.refundbooking");
 const bookingHistory = require("./bookings.history");
 const calendar = require("./bookings.calendar");
+const guestList = require("./bookings.guests");
 const { SORTS } = require("./bookings.queries");
 /* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
    a record's own page shows real details. */
@@ -87,6 +88,25 @@ const month = async (req, res) => {
     if (TOO_SLOW.test(String(error && error.message))) return tooSlow(res);
     throw error;
   }
+};
+
+// GET /guests
+const guests = async (req, res) => {
+  const paging = parseListQuery(req.validQuery, { sortable: Object.keys(guestList.SORTS), defaultSort: "total_bookings", defaultOrder: "desc" });
+  let result;
+  try {
+    result = await guestList.list(req.validQuery, paging);
+  } catch (error) {
+    if (TOO_SLOW.test(String(error && error.message))) return response.error(res, "This search took too long. Type more of the name, then try again.", 503, "too_slow");
+    throw error;
+  }
+  return response.success(res, "Guests and their bookings", "booking_guest_list", {
+    rows: result.rows,
+    total: result.total,
+    page: result.page,
+    per_page: result.perPage,
+    total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
+  });
 };
 
 // GET /calendar/day
@@ -169,7 +189,7 @@ const paymentDetails = async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   return answer(res, await require("./bookings.payment").details(req.validParams.id, revealed(req)));
 };
-module.exports = { paymentDetails, creditAdjustment, refundPreview: async (req, res) => answer(res, await refundBooking.preview(req.validParams.id)), messages,
+module.exports = { guests, paymentDetails, creditAdjustment, refundPreview: async (req, res) => answer(res, await refundBooking.preview(req.validParams.id)), messages,
   history,
   list,
   exportCsv,

@@ -1,0 +1,96 @@
+// The guest booking list (myAdmin's guest_booking_list, owner 30 Nov 2026): every guest who holds
+// a booking, with how many. Read-only. Names are the masked copies, as on every list.
+//
+// Written for a table of a million bookings: the default view groups the bookings on their own
+// (an index-only pass over user_id), cuts that to one page, and only then joins those few users.
+// Sorting by name or joined date pages the users first and counts bookings for the rows shown.
+const { sequelize } = require("../../bootstrap/database");
+const { positiveInt } = require("../../config/env");
+const { prepare } = require("./bookings.queries");
+
+const SORTS = Object.freeze({ total_bookings: "total_booking", firstname: "firstname", joined: "created_date" });
+const USER_COLUMNS = "u.id, u.firstname, u.lastname AS masked_lastname, u.accountid, u.state, u.postcode, u.created_date";
+
+const hint = () => `/*+ MAX_EXECUTION_TIME(${positiveInt(process.env.LIST_QUERY_TIMEOUT_MS, 8000)}) */`;
+const select = async (sql, replacements) => {
+  const [rows] = await sequelize.query(sql.replace("SELECT", `SELECT ${hint()}`), { replacements });
+  return rows;
+};
+
+/** A wall-clock date as stored ("2025-03-04 10:00:00"), whatever type the driver hands back. */
+const stamp = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 19).replace("T", " ");
+  return String(value).slice(0, 19);
+};
+
+const shape = (r) => ({
+  id: Number(r.id),
+  firstname: String(r.firstname || "").trim(),
+  lastname: String(r.masked_lastname || "").trim(),
+  account_no: r.accountid === null || r.accountid === undefined ? "" : String(r.accountid),
+  state: String(r.state || "").trim(),
+  postcode: String(r.postcode || "").trim(),
+  joined: stamp(r.created_date),
+  total_bookings: Number(r.total_booking || 0),
+});
+
+/**
+ * One page of guests with their booking counts.
+ *
+ * @param {{search?: string}} filters - The typed search, already validated.
+ * @param {{sort: string, order: string, limit: number, offset: number, page: number, perPage: number}} paging - From parseListQuery.
+ * @returns {Promise<{rows: object[], total: number, page: number, perPage: number}>} The page and the number of guests matched.
+ */
+async function list(filters, paging) {
+  const { deleted_ids: deleted } = await prepare({});
+  const replacements = { limit: paging.limit, offset: paging.offset };
+  /* b.user_id > 0 keeps the read on the user_id index; deleted bookings leave by primary key. */
+  let booked = "b.user_id > 0";
+  let mine = "b.user_id = u.id";
+  if (deleted.length) {
+    booked += " AND b.id NOT IN (:deleted)";
+    mine += " AND b.id NOT IN (:deleted)";
+    replacements.deleted = deleted;
+  }
+
+  const search = String(filters.search || "").trim();
+  let match = "";
+  if (search) {
+    replacements.like = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    match = "u.firstname LIKE :like";
+    /* A number is found anywhere inside the customer ID and the account number (owner, 30 Nov
+       2026: typing 1320 must find 990001320), the same "contains" match as the name. */
+    if (/^\d{1,20}$/.test(search)) match += " OR CAST(u.id AS CHAR) LIKE :like OR CAST(u.accountid AS CHAR) LIKE :like";
+    match = `(${match})`;
+  }
+
+  const dir = paging.order === "asc" ? "ASC" : "DESC";
+  const column = SORTS[paging.sort] || SORTS.total_bookings;
+  const countReplacements = { ...replacements };
+  delete countReplacements.limit;
+  delete countReplacements.offset;
+
+  const countSql = search
+    ? `SELECT COUNT(*) AS total FROM dtm_user u WHERE EXISTS (SELECT 1 FROM dtm_booking b WHERE ${mine}) AND ${match}`
+    : `SELECT COUNT(DISTINCT b.user_id) AS total FROM dtm_booking b WHERE ${booked}`;
+
+  let rowsSql;
+  if (column === "total_booking" && !search) {
+    rowsSql = `SELECT ${USER_COLUMNS}, g.total_booking
+      FROM (SELECT b.user_id, COUNT(*) AS total_booking FROM dtm_booking b WHERE ${booked} GROUP BY b.user_id ORDER BY total_booking ${dir}, b.user_id DESC LIMIT :limit OFFSET :offset) g
+      JOIN dtm_user u ON u.id = g.user_id ORDER BY g.total_booking ${dir}, u.id DESC`;
+  } else if (column === "total_booking") {
+    rowsSql = `SELECT ${USER_COLUMNS}, COUNT(b.id) AS total_booking
+      FROM dtm_user u JOIN dtm_booking b ON ${mine} WHERE ${match} GROUP BY u.id ORDER BY total_booking ${dir}, u.id DESC LIMIT :limit OFFSET :offset`;
+  } else {
+    rowsSql = `SELECT p.*, (SELECT COUNT(*) FROM dtm_booking b WHERE ${mine.replace("u.id", "p.id")}) AS total_booking
+      FROM (SELECT ${USER_COLUMNS} FROM dtm_user u WHERE EXISTS (SELECT 1 FROM dtm_booking b WHERE ${mine})${match ? ` AND ${match}` : ""} ORDER BY u.${column} ${dir}, u.id DESC LIMIT :limit OFFSET :offset) p
+      ORDER BY p.${column} ${dir}, p.id DESC`;
+  }
+
+  const [[count], rows] = await Promise.all([select(countSql, countReplacements), select(rowsSql, replacements)]);
+  return { rows: rows.map(shape), total: Number(count?.total || 0), page: paging.page, perPage: paging.perPage };
+}
+
+module.exports = { list, SORTS };

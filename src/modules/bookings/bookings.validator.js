@@ -159,7 +159,11 @@ const calendarDay = Joi.object({ ...calendarScope, date: day("Day").required().m
 const historyQuery = Joi.object({ scope: Joi.string().valid("legacy", "sections", "activity", "status", "reschedule"), details: Joi.number().valid(1), cursor: Joi.string().max(700).pattern(/^[A-Za-z0-9_-]+$/) });
 const detailQuery = Joi.object({ history: Joi.string().valid("paged") });
 
+/* The guest booking list: paging, the three sorts and one search box. */
+const guests = listQuerySchema(["total_bookings", "firstname", "joined"]);
+
 module.exports = {
+  guests,
   creditParams: Joi.object({ id, side: Joi.string().valid("guest", "host").required(), rowId: Joi.number().integer().positive().required() }),
   creditDebit: Joi.object({ amount_cents: centsField("The amount").min(1).required(), expected_remaining_cents: Joi.number().integer().min(0).required(),
     expected_balance_cents: Joi.number().integer().required(), reason: freeText("The ledger description", 255).min(1).required() }),

@@ -32,6 +32,7 @@ router.use("/reviews", require("../modules/reviews/reviews.routes"));
 router.use("/gift-cards", require("../modules/gift-cards/gift-cards.routes"));
 router.use("/coupons", require("../modules/coupons/coupons.routes"));
 router.use("/space-alerts", require("../modules/space-alerts/space-alerts.routes"));
+router.use("/media", require("../modules/media/media.routes"));
 router.use("/chat", require("../modules/chat/chat.routes"));
 const bookings = require("../modules/bookings/bookings.routes");
 router.use("/bookings", bookings);

@@ -16,6 +16,9 @@ router.get("/", requirePermission("bookings.view"), validate(v.list, "query"), c
 /* CSV of exactly what the list's filters and search match; checked first, then streamed. */
 router.get("/export.csv", requirePermission("bookings.export"), validate(v.exportQuery, "query"), controller.exportCsv);
 
+/* The guest booking list (myAdmin's guest_booking_list): guests ranked by how many bookings they hold. Declared before /:id. */
+router.get("/guests", requirePermission("bookings.view"), validate(v.guests, "query"), controller.guests);
+
 /* CHANGE-2826 - the booking calendar (myAdmin's booking_calendar): counts for a month, then one day's rows. Declared before /:id. */
 router.get("/calendar/month", requirePermission("bookings.view"), validate(v.calendarMonth, "query"), controller.month);
 router.get("/calendar/day", requirePermission("bookings.view"), validate(v.calendarDay, "query"), controller.day);

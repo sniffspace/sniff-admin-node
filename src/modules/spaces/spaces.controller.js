@@ -7,6 +7,7 @@ const identityAccess = require("../../services/identity-access.service");
 const manage = require("./spaces.manage");
 const reviews = require("./spaces.reviews");
 const history = require("./spaces.history");
+const spaceLogs = require("./spaces.logs");
 const editing = require("./spaces.edit");
 const calendar = require("./calendar/calendar.helper");
 const { SORTS } = require("./spaces.queries");
@@ -111,6 +112,9 @@ const editReview = async (req, res) =>
 const deleteReview = async (req, res) =>
   answer(res, await reviews.deleteReview(req.validParams.id, req.validParams.reviewId, req.validBody, actor(req)));
 
+// GET /logs
+const logs = async (req, res) => answer(res, await spaceLogs.list(req.validQuery));
+
 // GET /:id/history
 const showHistory = async (req, res) =>
   answer(res, await history.list(req.validParams.id, req.validQuery, LIST_MASKED));
@@ -158,6 +162,7 @@ module.exports = {
   editReview,
   deleteReview,
   showHistory,
+  logs,
   showCalendar,
   calendarBookings,
   calendarMonth,
