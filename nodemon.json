@@ -1,0 +1,7 @@
+{
+  "_comment": "Watch only the code the server runs; a test run or a scratch file must not restart the API (sniff-node CHANGE-2205).",
+  "watch": ["src"],
+  "ext": "js,json",
+  "ignore": ["tests/**", "scripts/**", "uploads/**", "logs/**", "tmp-*.js", "*.sql"],
+  "delay": 1000
+}

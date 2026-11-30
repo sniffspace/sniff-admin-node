@@ -1,0 +1,71 @@
+// A space's calendar, read and saved by an admin through the APP'S OWN code
+// (calendar/app/, copied from sniff-node and pinned by tests/space-calendar-qc):
+// the same validation, the same booking-safety rules (only blocks and weekdays
+// the save CHANGES are checked against confirmed bookings - BUG-2751/2752/2766/2770),
+// the same one-row-per-space write, weekday flags, first available date, the
+// old site's blocked dates. The app's code is run as the HOST (the row is the
+// host's), while its logs name the admin (calendar/actor.js) and nothing is sent.
+const lockHelper = require("../../../helpers/lock.helper");
+const { sequelize } = require("../../../bootstrap/database");
+const actor = require("./calendar.actor");
+const appCalendar = require("./app/helpers/calendar.helper");
+const { saveCalendarSchema, sanitiseLegacySpecialWorkingHours, parseJsonBodyField } = require("./app/middlewares/calendar.validator");
+const { getOpenWeekdays } = require("./app/helpers/spaceCalendarGate.helper");
+const { resolveBookingTimeZoneOffsetMinutes, localDateKey } = require("./app/services/spaceTimezone.service");
+
+const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
+const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
+const BUSY = "This space is being changed right now, by the host or another admin. Try again in a moment.";
+
+const space = async (id) => {
+  const [rows] = await sequelize.query("SELECT id, space_id, userid, name, state, latitude, longitude, isdraft, isactive, is_deleted, timeperbooking, gap_between_bookings FROM dtm_spaces WHERE id = :id", { replacements: { id } });
+  return rows[0] || null;
+};
+
+/** The calendar as the app shows it to the host, plus what the editor needs. */
+const get = async (id) => {
+  const s = await space(id);
+  if (!s || s.is_deleted) return fail(404, "not_found", "That space does not exist.");
+  // Never add include_booking_slots here: the copied app code then loads bookingCalendarSlots.helper and
+  // businessRules.config, which are not copied into calendar/app/ (the admin calendar does not need them).
+  const answer = await appCalendar.getCalendarHelper({ space_id: id });
+  const row = answer.status === "1" && Array.isArray(answer.data) ? answer.data[0] : null;
+  const zone = resolveBookingTimeZoneOffsetMinutes({ state: s.state, latitude: s.latitude, longitude: s.longitude }, new Date());
+  const entries = row && Array.isArray(row.special_working_hours) ? row.special_working_hours : [];
+  return ok("Calendar", "space_calendar", {
+    space: { id: Number(s.id), space_no: s.space_id ? Number(s.space_id) : null, name: s.name || "", host_id: s.userid ? Number(s.userid) : null, isdraft: Number(s.isdraft) === 1, isactive: Number(s.isactive) === 1 },
+    has_row: Boolean(row),
+    working_hours: row && row.working_hours && typeof row.working_hours === "object" ? row.working_hours : { start_time: {}, end_time: {} },
+    open_days: row ? getOpenWeekdays(row.working_hours || {}) : [],
+    first_available_date: row ? row.first_available_date || null : null,
+    /* Stored blocks exactly as stored (sent back unchanged on save), with the old site's own blocks marked. */
+    blocks: entries.map((e, index) => ({ index, entry: e, from_old_site: e && e.source === "dtm_space_unavailable" })),
+    bookings: row ? row.booking_list || [] : [],
+    today: localDateKey(zone.offsetMinutes),
+    zone: zone.timeZone || null,
+  });
+};
+
+/** Saves the calendar: the app's validation, then the app's save, as the host, logged as the admin. */
+const save = async (id, raw, admin) => {
+  const s = await space(id);
+  if (!s || s.is_deleted) return fail(404, "not_found", "That space does not exist.");
+  if (!s.userid) return fail(409, "no_host", "This space has no host, so its calendar cannot be saved.");
+  const body = { ...(raw && typeof raw === "object" ? raw : {}), space_id: id };
+  /* The app's own request preparation (validateSaveCalendar): JSON fields, old blocks cleaned, then the schema. */
+  parseJsonBodyField(body, "working_hours");
+  parseJsonBodyField(body, "special_working_hours");
+  if ("special_working_hours" in body) body.special_working_hours = sanitiseLegacySpecialWorkingHours(body.special_working_hours, id);
+  const { error, value } = saveCalendarSchema.validate(body);
+  if (error) return fail(400, "validation", error.details[0].message);
+
+  return lockHelper.withNamedLock(`space-lifecycle:${id}`, BUSY, () =>
+    actor.runAs(admin, async () => {
+      const result = await appCalendar.createCalendarHelper({ ...value, space_id: id, user_id: Number(s.userid) });
+      if (result.status !== "1") return fail(result.code || 400, result.type || "calendar", result.message);
+      return ok(result.type === "create_calendar" ? "Calendar created." : "Calendar saved.", result.type, { created: result.type === "create_calendar" });
+    }),
+  );
+};
+
+module.exports = { get, save };

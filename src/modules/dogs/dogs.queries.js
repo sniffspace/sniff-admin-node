@@ -1,0 +1,115 @@
+const { sequelize } = require('../../bootstrap/database');
+
+const SORTS = Object.freeze({ id: 'd.id', name: 'd.name', breed: 'd.breed', created: 'd.createddate', vaccination: 'd.vaccinationdate',
+  status: "(CASE WHEN d.draft = 1 THEN 1 WHEN COALESCE(d.isactive, 0) <> 1 THEN 2 WHEN d.suspend IS NULL OR d.suspend = '' THEN 3 WHEN d.suspend = '1' THEN 4 WHEN d.vaccinationdate < :today THEN 5 ELSE 6 END)" });
+const escapeLike = (s) => String(s).replace(/[\\%_]/g, (c) => `\\${c}`);
+const orderBy = ({ sort, order }) => {
+  const column = SORTS[sort] || SORTS.id;
+  const direction = order === 'asc' ? 'ASC' : 'DESC';
+  return column === 'd.id' ? `d.id ${direction}` : `${column} ${direction}, d.id ${direction}`;
+};
+
+const buildWhere = (f = {}) => {
+  const clauses = [];
+  const params = {};
+  if (f.owner_id) { clauses.push('d.userid = :ownerId'); params.ownerId = f.owner_id; }
+  // BUG-2827 - live holds 'Male'/'Female' on 2,635 dogs beside 'male'/'female': matched by value, any case.
+  if (f.gender) { clauses.push('LOWER(TRIM(d.gender)) = :gender'); params.gender = f.gender; }
+  if (f.size) { clauses.push('d.size = :size'); params.size = f.size; }
+  // BUG-2827 - any part of the breed, any case (owner: the filter needed the exact stored spelling).
+  if (f.breed) { clauses.push('LOWER(d.breed) LIKE :breed'); params.breed = `%${escapeLike(f.breed.toLowerCase())}%`; }
+  if (f.status === 'active') clauses.push('d.isactive = 1');
+  if (f.status === 'inactive') clauses.push('(d.isactive = 0 OR d.isactive IS NULL)');
+  if (f.status === 'draft') clauses.push('d.draft = 1');
+  if (f.status === 'published') clauses.push('(d.draft = 0 OR d.draft IS NULL)');
+  if (f.suspended === '1') clauses.push("d.suspend = '1'");
+  if (f.suspended === '0') clauses.push("d.suspend = '0'");
+  if (f.suspended === 'invalid') clauses.push("(d.suspend IS NULL OR d.suspend = '')");
+  if (f.vaccination === 'expired') { clauses.push('d.vaccinationdate < :today'); params.today = f.today; }
+  if (f.vaccination === 'current') { clauses.push('d.vaccinationdate >= :today'); params.today = f.today; }
+  if (f.vaccination === 'missing') clauses.push('d.vaccinationdate IS NULL');
+  if (f.due_from) { clauses.push('d.vaccinationdate >= :vaccinationFrom'); params.vaccinationFrom = f.due_from; }
+  if (f.due_to) { clauses.push('d.vaccinationdate <= :vaccinationTo'); params.vaccinationTo = f.due_to; }
+  if (f.created_from) { clauses.push('d.createddate >= :createdFrom'); params.createdFrom = `${f.created_from} 00:00:00`; }
+  if (f.created_to_exclusive) { clauses.push('d.createddate < :createdTo'); params.createdTo = `${f.created_to_exclusive} 00:00:00`; }
+  if (f.search) {
+    const numeric = /^\d{1,10}$/.test(f.search);
+    const any = [];
+    if (numeric) {
+      any.push('d.id = :searchId', 'd.dogid = :searchId', 'd.userid = :searchId');
+      params.searchId = Number(f.search);
+    } else {
+      // BUG-2829 - any part of the name, the BREED (not searched before) or the owner's first name.
+      any.push('d.name LIKE :namePart COLLATE utf8mb4_unicode_ci', 'd.breed LIKE :namePart COLLATE utf8mb4_unicode_ci', 'EXISTS (SELECT 1 FROM dtm_user owner_search WHERE owner_search.id = d.userid AND owner_search.firstname LIKE :namePart COLLATE utf8mb4_unicode_ci)');
+      params.namePart = `%${escapeLike(f.search)}%`;
+    }
+    if (f.owner_identity_ids?.length) {
+      any.push('d.userid IN (:ownerIdentityIds)');
+      params.ownerIdentityIds = f.owner_identity_ids;
+    }
+    if (f.booking_dog_ids?.length) {
+      any.push('d.id IN (:bookingDogIds)');
+      params.bookingDogIds = f.booking_dog_ids;
+    }
+    /* BUG-2829 - several words: EVERY word must be found somewhere - the dog's name or breed, the
+       owner's first name, or (after the access code, `owner_words` carries ids) the owner's real
+       surname, email or mobile. While masked `search_words` carries the words alone. */
+    const wordList = f.owner_words?.length >= 2 ? f.owner_words : f.search_words?.length >= 2 ? f.search_words.map((word) => ({ word, ids: [] })) : null;
+    if (wordList) {
+      const words = wordList.map(({ word, ids }, i) => {
+        params[`ownerWord${i}`] = `%${escapeLike(word)}%`;
+        const anywhere = `(d.name LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci OR d.breed LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci OR EXISTS (SELECT 1 FROM dtm_user owner_word${i} WHERE owner_word${i}.id = d.userid AND owner_word${i}.firstname LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci))`;
+        if (!ids.length) return anywhere;
+        params[`ownerWordIds${i}`] = ids;
+        return `(${anywhere} OR d.userid IN (:ownerWordIds${i}))`;
+      });
+      any.push(`(${words.join(' AND ')})`);
+    }
+    clauses.push(`(${any.join(' OR ')})`);
+  }
+  return { sql: clauses.length ? clauses.join(' AND ') : '1 = 1', params };
+};
+
+const COLUMNS = `d.id, d.dogid, d.userid, d.name, d.size, d.description, d.birthdate, d.gender, d.breed,
+  d.weight, d.vaccinationdate, d.desexed, d.socialisation, d.energylevel, d.training_level,
+  d.behaviourtraits, d.favouriteactivities, d.dog_image_url, d.draft, d.dogwaiver, d.dogwaivertime,
+  d.createddate, d.updated_date, d.isactive, d.suspend, d.avg_rating, d.total_review,
+  u.firstname, u.lastname AS masked_lastname, u.email AS masked_email, u.mobile AS masked_mobile, u.id AS owner_row_id`;
+const FROM = 'FROM dtm_dogs d LEFT JOIN dtm_user u ON u.id = d.userid';
+const hint = '/*+ MAX_EXECUTION_TIME(8000) */';
+const select = async (sql, replacements) => (await sequelize.query(sql, { replacements }))[0];
+const queries = {
+  async bookingDogIds(search) {
+    const numeric = /^\d{1,10}$/.test(search);
+    const rows = await select(`SELECT ${hint} b.id FROM dtm_booking b WHERE b.booking_id = :bookingCode${numeric ? ' OR b.id = :bookingRowId' : ''} LIMIT 20`,
+      { bookingCode: search, ...(numeric ? { bookingRowId: Number(search) } : {}) });
+    if (!rows.length) return [];
+    const linked = await select(`SELECT ${hint} DISTINCT bd.dog_id FROM dtm_booking_dog bd WHERE bd.booking_id IN (:bookingRowIds) AND bd.dog_id IS NOT NULL`,
+      { bookingRowIds: rows.map((row) => Number(row.id)) });
+    return linked.map((row) => Number(row.dog_id)).filter((id) => Number.isSafeInteger(id) && id > 0);
+  },
+  async list(f, paging) {
+    const w = buildWhere(f);
+    // Page IDs first, then fetch wide dog/owner columns for only those IDs.
+    return select(`SELECT ${hint} ${COLUMNS} FROM (SELECT d.id FROM dtm_dogs d WHERE ${w.sql} ORDER BY ${orderBy(paging)} LIMIT :limit OFFSET :offset) page JOIN dtm_dogs d ON d.id = page.id LEFT JOIN dtm_user u ON u.id = d.userid ORDER BY ${orderBy(paging)}`,
+      { ...w.params, ...(paging.sort === 'status' ? { today: f.today } : {}), limit: paging.limit, offset: paging.offset });
+  },
+  async count(f) {
+    const w = buildWhere(f);
+    const [row] = await select(`SELECT ${hint} COUNT(*) AS n FROM dtm_dogs d WHERE ${w.sql}`, w.params);
+    return Number(row.n || 0);
+  },
+  async one(id) {
+    const rows = await select(`SELECT ${hint} ${COLUMNS} ${FROM} WHERE d.id = :id`, { id });
+    return rows[0] || null;
+  },
+  async exportChunk(f, beforeId, limit = 500) {
+    const w = buildWhere(f);
+    const cursor = beforeId == null ? '' : ' AND d.id < :beforeId';
+    return select(`SELECT ${hint} d.id, d.dogid, d.userid, d.name, d.breed, d.gender, d.size, d.vaccinationdate,
+      d.isactive, d.suspend, d.draft, d.createddate, u.firstname, u.lastname AS masked_lastname, u.email AS masked_email, u.mobile AS masked_mobile
+      ${FROM} WHERE ${w.sql}${cursor} ORDER BY d.id DESC LIMIT :limit`, { ...w.params, beforeId, limit });
+  },
+};
+
+module.exports = { queries, buildWhere, orderBy, SORTS };

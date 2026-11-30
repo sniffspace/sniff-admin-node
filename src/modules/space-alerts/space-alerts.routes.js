@@ -1,0 +1,14 @@
+const express = require('express');
+const { requireAdmin, requirePermission } = require('../../middlewares/auth.middleware');
+const { validate } = require('../../middlewares/validate.middleware');
+const v = require('./space-alerts.validator');
+const controller = require('./space-alerts.controller');
+const router = express.Router();
+router.use(requireAdmin);
+router.get('/options/customers', requirePermission('alerts.edit'), validate(require('../coupons/coupons.validator').options, 'query'), controller.customerOptions);
+router.get('/', requirePermission('alerts.view'), validate(v.list, 'query'), controller.list);
+router.get('/:id', requirePermission('alerts.view'), validate(v.id, 'params'), controller.one);
+router.post('/', requirePermission('alerts.edit'), validate(v.create), controller.save);
+router.put('/:id', requirePermission('alerts.edit'), validate(v.id, 'params'), validate(v.edit), controller.update);
+router.post('/:id/delete', requirePermission('alerts.edit'), validate(v.id, 'params'), validate(v.remove), controller.remove);
+module.exports = router;

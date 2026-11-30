@@ -1,0 +1,170 @@
+// The emails an admin cancellation sends: the app's own three (the guest, the
+// host, the admin list) and - when a friend's booking is cancelled on its own -
+// the app's note to the friend who invited them. The bodies are the app's,
+// rendered by its copied renderers (app/mailtemplates, pinned to sniff-node by
+// test), with two differences the owner chose on 2026-10-24:
+//   - the guest never reads "We've issued a credit of $X to your Sniffspace
+//     account": the refund is sent by hand, so the credit card is left out;
+//   - the admin's own message is added above the support line.
+// Every send asks the kill-switch first and a send that fails never fails the
+// cancellation (it has already happened). Push is not sent: the admin has no
+// push channel.
+const path = require("path");
+const { sequelize } = require("../../bootstrap/database");
+const guard = require("../../services/send-guard.service");
+const laravel = require("../../services/laravel.service");
+const { identity } = require("../../services/identity.service");
+const { renderBookingEmail } = require("./app/mailtemplates/emailChange/bookingEmail");
+const { invitationCancelledTemplate } = require("./app/mailtemplates/booking/invitation-cancelled");
+const { escapeHtml } = require("./app/mailtemplates/shared/emailLayout");
+const { getSiteUrl, getLogoUrl, getSupportUrl } = require("./app/mailtemplates/shared/emailTheme");
+const rules = require("./app/cancelRules");
+
+const TEMPLATES = path.join(__dirname, "app/mailtemplates/emailChange");
+const GUEST_TEMPLATE = path.join(TEMPLATES, "guest-booking-cancellation.html");
+const HOST_TEMPLATE = path.join(TEMPLATES, "host-booking-cancellation.html");
+const ADMIN_TEMPLATE = path.join(TEMPLATES, "booking-cancel-admin.html");
+
+/* The app's support line (bookingEmail.js supportText): the admin's message goes just above it. */
+const SUPPORT_MARK = '<p style="margin:0;font-family:Arial, Helvetica, sans-serif;font-size:14px;line-height:1.55;color:#5f6673;">If you need help';
+
+/** The admin's message in the app's own green notice card (bookingEmail.js noticeCard). */
+const messageCard = (text) => `
+  <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="border-collapse:separate;border-spacing:0;margin:0 0 18px;background:#edf8e8;border:1px solid #65b32e;border-radius:8px;">
+    <tr>
+      <td style="padding:18px 20px;font-family:Arial, Helvetica, sans-serif;font-size:15px;line-height:1.55;color:#182033;"><p style="margin:0 0 6px;font-weight:700;">A message from Sniffspace</p><p style="margin:0;">${escapeHtml(text).replace(/\r?\n/g, "<br>")}</p></td>
+    </tr>
+  </table>`;
+
+/** Puts the admin's message above the support line; reports when it could not be placed. */
+const withMessage = (html, text) => {
+  const message = String(text || "").trim();
+  if (!message) return { html, placed: true };
+  const at = html.indexOf(SUPPORT_MARK);
+  if (at < 0) return { html, placed: false };
+  return { html: `${html.slice(0, at)}${messageCard(message)}${html.slice(at)}`, placed: true };
+};
+
+const money = (value) => Number(value || 0).toFixed(2);
+
+/* The admin copy goes to the site's enquiry list (dtm_configuration enquiry_emails), as in the app. */
+const adminList = async () => {
+  try {
+    const [[row]] = await sequelize.query("SELECT config_value FROM dtm_configuration WHERE config_key = 'enquiry_emails' ORDER BY id DESC LIMIT 1");
+    const raw = String((row && row.config_value) || process.env.ADMIN_EMAIL || "").trim();
+    return [...new Set(raw.split(/[,;\s]+/).map((v) => v.trim()).filter((v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)))];
+  } catch {
+    return [];
+  }
+};
+
+const send = async (recipient, to, subject, html) => {
+  if (!to || (Array.isArray(to) && !to.length)) return { recipient, sent: false, skipped: true, reason: "no email address on file" };
+  if (guard.isBlocked()) {
+    console.warn(`[send blocked] booking cancellation email to the ${recipient} was not sent (SNIFFSPACE_BLOCK_ALL_SENDS)`);
+    return { recipient, sent: false, blocked: true };
+  }
+  try {
+    const result = await laravel.sendEmail({ to, subject, html });
+    return { recipient, sent: Boolean(result && result.sent), ...(result && result.sent ? {} : { reason: (result && result.reason) || "not sent" }) };
+  } catch (error) {
+    console.error(`[booking-cancel] email to the ${recipient} failed:`, error && error.message);
+    return { recipient, sent: false, reason: "the email service did not answer" };
+  }
+};
+
+/**
+ * The messages for one admin cancellation (every booking it cancelled).
+ * @param {{targets: object[], side: "guest"|"host", message: string, admin: {name: string}}} input
+ *   targets: the cancelled bookings, the one the admin opened first.
+ * @returns {Promise<object[]>} one outcome per booking and recipient
+ */
+const sendCancellationEmails = async ({ targets, side, message, admin }) => {
+  const people = [...new Set(targets.flatMap((t) => [t.booking.user_id, t.booking.space_owner_id]).map(Number).filter(Boolean))];
+  const primary = targets[0] && targets[0].booking;
+  const inviterId = primary && rules.getValidBookingRefId(primary) ? Number(primary.parent_user_id || 0) : 0;
+  let lookup = { ok: false };
+  try {
+    lookup = await identity.lookup(inviterId ? [...people, inviterId] : people, { exact: true });
+  } catch {
+    lookup = { ok: false };
+  }
+  const real = (id) => (lookup.ok ? lookup.byId.get(Number(id)) : null);
+  const nameOf = (id, first) => [String(first || "").trim(), real(id) && real(id).lastname].filter(Boolean).join(" ");
+  const homeUrl = getSiteUrl();
+  const logoUrl = getLogoUrl();
+  const supportUrl = getSupportUrl();
+  const admins = await adminList();
+  const outcomes = [];
+
+  for (const t of targets) {
+    const b = t.booking;
+    const guestName = nameOf(b.user_id, b.guest_firstname || b.user_name) || "Guest";
+    const guestEmail = (real(b.user_id) && real(b.user_id).email) || "";
+    const hostEmail = (real(b.space_owner_id) && real(b.space_owner_id).email) || "";
+
+    /* Rendered as the app renders a cancellation with nothing credited: no credit card. */
+    const guestHtml = renderBookingEmail({
+      templatePath: GUEST_TEMPLATE,
+      replacements: {
+        "[HOME_URL]": homeUrl,
+        "[LOGO_URL]": logoUrl,
+        "[BOOKINGNUMBER]": b.booking_id,
+        "[ADDRESS]": b.space_address || b.space_name || "",
+        "[BOOKINGDATETIME]": rules.buildBookingDateTimeLabel(b.booking_date, b.checkin_time, b.checkout_time),
+        "[AMOUNT]": money(0),
+        "[SUBTOTAL]": money(b.sub_total),
+        "[SERVICEFEE]": money(b.service_fee),
+        "[TOTAL]": money(0),
+        "[SUPPORTURL]": supportUrl,
+      },
+      siteUrl: homeUrl,
+      logoBaseUrl: logoUrl,
+      meta: { refundAmount: 0 },
+    });
+    const hostHtml = renderBookingEmail({
+      templatePath: HOST_TEMPLATE,
+      replacements: {
+        "[HOME_URL]": homeUrl,
+        "[LOGO_URL]": logoUrl,
+        "[BOOKINGNUMBER]": b.booking_id,
+        "[BOOKDATE]": rules.formatBookingDate(b.booking_date),
+        "[BOOKTIME]": `${String(b.checkin_time || "").toLowerCase()} - ${String(b.checkout_time || "").toLowerCase()}`.trim(),
+        "[GUESTNAME]": guestName,
+        "[SUPPORTURL]": supportUrl,
+      },
+      siteUrl: homeUrl,
+      logoBaseUrl: logoUrl,
+    });
+    const adminHtml = renderBookingEmail({
+      templatePath: ADMIN_TEMPLATE,
+      replacements: {
+        "[HOME_URL]": homeUrl,
+        "[LOGO_URL]": logoUrl,
+        "[BOOKINGID]": b.booking_id,
+        /* The app names the guest here; an admin cancellation says who really did it. */
+        "[USERNAME]": `${admin.name || "an admin"} (admin, for the ${side})`,
+        "[SPACE]": b.space_name || b.space_address || "",
+      },
+      siteUrl: homeUrl,
+      logoBaseUrl: logoUrl,
+    });
+
+    const guestMail = withMessage(guestHtml, message);
+    const hostMail = withMessage(hostHtml, message);
+    outcomes.push({ booking_id: b.booking_id, ...(await send("guest", guestEmail, `Cancel Booking #${b.booking_id}`, guestMail.html)), message_placed: guestMail.placed });
+    outcomes.push({ booking_id: b.booking_id, ...(await send("host", hostEmail, `Cancel Booking #${b.booking_id}`, hostMail.html)), message_placed: hostMail.placed });
+    outcomes.push({ booking_id: b.booking_id, ...(await send("admin list", admins, `Booking #${b.booking_id} has been cancelled `, adminHtml)) });
+  }
+
+  /* A friend's booking cancelled on its own: the app tells the friend who invited them (BUG-626). */
+  if (inviterId) {
+    const inviterEmail = (real(inviterId) && real(inviterId).email) || "";
+    const friendName = nameOf(primary.user_id, primary.guest_firstname || primary.user_name) || "Your friend";
+    const html = invitationCancelledTemplate({ siteUrl: homeUrl, logoUrl, friendName, bookingLabel: primary.booking_id });
+    outcomes.push({ booking_id: primary.booking_id, ...(await send("inviter", inviterEmail, `Invitation booking #${primary.booking_id} has been cancelled`, html)) });
+  }
+  return outcomes;
+};
+
+module.exports = { sendCancellationEmails, withMessage, messageCard, SUPPORT_MARK, adminList };

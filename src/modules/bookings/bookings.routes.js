@@ -1,0 +1,52 @@
+// Bookings: bookings.view to read the list and a booking; bookings.export for the CSV;
+// bookings.cancel to cancel one (for the guest or the host, the app's rules);
+// bookings.refund to record a hand-paid refund as sent, or close it.
+// Owner decisions: memory admin-booking-cancel-refund-decisions.
+const express = require("express");
+const { validate } = require("../../middlewares/validate.middleware");
+const { requireAdmin, requirePermission } = require("../../middlewares/auth.middleware");
+const v = require("./bookings.validator");
+const controller = require("./bookings.controller");
+
+const router = express.Router();
+router.use(requireAdmin);
+
+router.get("/", requirePermission("bookings.view"), validate(v.list, "query"), controller.list);
+
+/* CSV of exactly what the list's filters and search match; checked first, then streamed. */
+router.get("/export.csv", requirePermission("bookings.export"), validate(v.exportQuery, "query"), controller.exportCsv);
+
+/* CHANGE-2826 - the booking calendar (myAdmin's booking_calendar): counts for a month, then one day's rows. Declared before /:id. */
+router.get("/calendar/month", requirePermission("bookings.view"), validate(v.calendarMonth, "query"), controller.month);
+router.get("/calendar/day", requirePermission("bookings.view"), validate(v.calendarDay, "query"), controller.day);
+router.get("/:id", requirePermission("bookings.view"), validate(v.idParam, "params"), validate(v.detailQuery, "query"), controller.getOne);
+
+router.get("/:id/payment", requirePermission("bookings.view", "finance.view"), validate(v.idParam, "params"), controller.paymentDetails);
+router.get("/:id/messages", requirePermission("bookings.view", "chat.view"), validate(v.idParam, "params"), validate(v.messagesQuery, "query"), controller.messages);
+router.get("/:id/history", requirePermission("bookings.view"), validate(v.idParam, "params"), validate(v.historyQuery, "query"), controller.history);
+
+/* Cancel: first what it would do (nothing written), then the cancellation itself with the preview's fingerprint. */
+router.get("/:id/cancellation", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancellationQuery, "query"), controller.cancellationPreview);
+router.post("/:id/cancel", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancelBody, "body"), controller.cancel);
+
+/* Cancellation and any remaining guest wallet credit are committed together. */
+router.get("/:id/cancel-booking", requirePermission("bookings.cancel"), validate(v.idParam, "params"), controller.cancelBookingPreview);
+router.post("/:id/cancel-booking", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancelOnlyBody, "body"), controller.cancelBookingOnly);
+
+/* A paid booking can be adjusted before or after cancellation. */
+router.get("/:id/credits/:side/:rowId/debit", requirePermission("bookings.refund"), validate(v.creditParams, "params"), controller.creditAdjustment);
+router.post("/:id/credits/:side/:rowId/debit", requirePermission("bookings.refund"), validate(v.creditParams, "params"), validate(v.creditDebit, "body"), controller.creditAdjustment);
+router.get("/:id/refund-booking", requirePermission("bookings.refund"), validate(v.idParam, "params"), controller.refundPreview);
+router.post("/:id/refund-booking", requirePermission("bookings.refund"), validate(v.idParam, "params"), validate(v.refundBookingBody, "body"), controller.recordRefund);
+
+/* Credit the host with NO refund to the guest (docs/ADMIN-MONEY-ACTIONS-CONCEPT.md, shape 1):
+   first what it would do, then the one credit row. Uses bookings.refund, the same permission
+   as recording a hand-paid refund - both move money on a booking without the app doing it. */
+router.get("/:id/host-credit", requirePermission("bookings.refund"), validate(v.idParam, "params"), controller.hostCreditPreview);
+router.post("/:id/host-credit", requirePermission("bookings.refund"), validate(v.idParam, "params"), validate(v.hostCreditBody, "body"), controller.creditHost);
+
+/* A refund the team paid by hand: record it as sent (the ledger rows), or close it with nothing sent. */
+router.post("/:id/refund/sent", requirePermission("bookings.refund"), validate(v.idParam, "params"), validate(v.refundSent, "body"), controller.markSent);
+router.post("/:id/refund/close", requirePermission("bookings.refund"), validate(v.idParam, "params"), validate(v.refundClose, "body"), controller.closeRefund);
+
+module.exports = router;

@@ -1,0 +1,85 @@
+# ---------------------------------------------------------------------------
+# sniff-admin-node — what never enters git
+# ---------------------------------------------------------------------------
+
+package-lock.json
+
+# dependencies (package-lock.json IS committed: reproducible installs)
+node_modules/
+
+# environment — secrets never enter git; .env.example is the template
+.env
+.env.*
+!.env.example
+
+# runtime output
+logs/
+tmp/
+*.log
+coverage/
+.nyc_output/
+
+# uploads written by the app at runtime (served from storage, not from git)
+uploads/
+# host invoices made by "Mark as paid" (media/pdf/invoice, personal data) - never in git;
+# media/branding (the invoice logo) IS part of the code
+media/pdf/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# local backups and scratch
+*.bak
+*.bak-*
+.backup/
+backups/
+tmp-*.js
+
+# AI assistant config lives at the workspace root, like sniff-node
+CLAUDE.md
+.claude/
+
+# ---------------------------------------------------------------------------
+# added 2026-11-30
+# ---------------------------------------------------------------------------
+
+# Rest of the AI assistant setup (the lines above already cover CLAUDE.md and
+# .claude/). .code-review-graph/ is currently only ignored by a nested
+# .gitignore the tool writes itself, so it stops being ignored the moment the
+# folder is rebuilt — pin it here.
+AGENTS.md
+.agents/
+.codex/
+.cursor/
+.mcp.json
+.opencode.json
+.code-review-graph/
+.remember/
+
+# Browser-automation scratch output
+.playwright-mcp/
+.playwright-cli/
+
+# Tool caches
+.eslintcache
+.cache/
+
+# Merge and editor leftovers
+*.orig
+*.rej
+*~
+*.tmp
+
+# OS / editor (adds to the list above)
+desktop.ini
+ehthumbs.db
+.vs/
+
+# .env copies made by scripts/env-tidy.js — they hold real secrets. The script
+# writes them to the workspace root, outside every repository; this line is the
+# safety net in case a copy is ever made inside the repo.
+.env-backups/

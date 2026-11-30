@@ -1,0 +1,18 @@
+const express = require('express');
+const { requireAdmin, requirePermission } = require('../../middlewares/auth.middleware');
+const { validate } = require('../../middlewares/validate.middleware');
+const response = require('../../helpers/response.helper');
+const identityAccess = require('../../services/identity-access.service');
+const v = require('./coupons.validator');
+const controller = require('./coupons.controller');
+const router = express.Router();
+router.use(requireAdmin);
+router.get('/options/customers', requirePermission('discounts.edit'), validate(v.options, 'query'), controller.customerOptions);
+router.get('/options/spaces', requirePermission('discounts.edit'), validate(v.options, 'query'), controller.spaceOptions);
+router.get('/', requirePermission('discounts.view'), validate(v.list, 'query'), controller.list);
+router.get('/:id', requirePermission('discounts.view'), validate(v.id, 'params'), controller.one);
+router.post('/', requirePermission('discounts.edit'), validate(v.create), controller.save);
+router.put('/:id', requirePermission('discounts.edit'), validate(v.id, 'params'), (req, res, next) => identityAccess.isRevealed(req.adminAuthId) ? next() : response.error(res, 'Enter your access code before editing a coupon.', 403, 'access_code_required'), validate(v.edit), controller.update);
+router.patch('/:id/status', requirePermission('discounts.edit'), validate(v.id, 'params'), validate(v.status), controller.setStatus);
+router.post('/:id/delete', requirePermission('discounts.edit'), validate(v.id, 'params'), validate(v.remove), controller.remove);
+module.exports = router;
