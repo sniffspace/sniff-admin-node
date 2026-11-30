@@ -70,17 +70,32 @@ const buildWhere = (f) => {
   }
   if (f.verified === "1") where.push("(u.mobileverification = '1' AND u.emailverification = '1' AND u.idverification = '1' AND u.isgreenidverified = '1')");
   if (f.verified === "0") where.push("(u.mobileverification = '0' OR u.emailverification = '0' OR u.idverification = '0' OR u.isgreenidverified = '0')");
-  if (f.account_type) {
-    where.push("u.account_type IN (:accountTypes)");
-    replacements.accountTypes = f.account_type;
+  /* Each of these three filters returns exactly the rows the list labels that way (owner, 30 Nov
+     2026: no mismatch anywhere). The list shows a dash for an account type that is not dog, space or
+     both, "Personal" for every kind that is not business, and "Email code" for every sign-in value
+     that is not Google, Facebook or Apple - so an empty or unknown stored value belongs to that
+     choice, not to none of them. */
+  if (f.account_type && f.account_type.length) {
+    const named = f.account_type.filter((a) => a !== "none");
+    const any = [];
+    if (named.length) {
+      any.push("u.account_type IN (:accountTypes)");
+      replacements.accountTypes = named;
+    }
+    if (f.account_type.includes("none")) any.push("u.account_type IS NULL OR u.account_type NOT IN ('dog', 'space', 'both')");
+    where.push(any.length > 1 ? `(${any.join(" OR ")})` : `(${any[0]})`);
   }
-  if (f.user_type) {
-    where.push("u.user_type = :userType");
-    replacements.userType = f.user_type;
-  }
-  if (f.sign_in) {
-    where.push("u.sso IN (:sso)");
-    replacements.sso = f.sign_in;
+  if (f.user_type === "1") where.push("u.user_type = '1'");
+  if (f.user_type === "2") where.push("(u.user_type IS NULL OR u.user_type <> '1')");
+  if (f.sign_in && f.sign_in.length) {
+    const named = f.sign_in.filter((s) => s !== "0");
+    const any = [];
+    if (named.length) {
+      any.push("u.sso IN (:sso)");
+      replacements.sso = named;
+    }
+    if (f.sign_in.includes("0")) any.push("u.sso IS NULL OR u.sso NOT IN ('1', '2', '3')");
+    where.push(any.length > 1 ? `(${any.join(" OR ")})` : `(${any[0]})`);
   }
   if (f.two_fa) {
     where.push("u.is_2fa_enable = :twoFa");

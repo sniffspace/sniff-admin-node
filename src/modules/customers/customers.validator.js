@@ -25,7 +25,7 @@ module.exports = {
     .keys({
       status: Joi.string().valid("active", "deactivated", "deleted").messages({ "any.only": "Status must be active, deactivated or deleted." }),
       verified: flag("Verified"),
-      account_type: many(["dog", "space", "both"], "Account type"),
+      account_type: many(["dog", "space", "both", "none"], "Account type"),
       user_type: Joi.string().valid("1", "2").messages({ "any.only": "Account kind must be 1 (business) or 2 (personal)." }),
       sign_in: many(["0", "1", "2", "3"], "Sign-in method"),
       two_fa: flag("Email code"),
