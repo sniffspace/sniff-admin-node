@@ -20,6 +20,8 @@ const { queries } = require("./customers.queries");
 const { CRON_TYPES, CRON_TYPE_IDS, typeLabel } = require("./customers.messages");
 const laravel = require("../../services/laravel.service");
 const { identity } = require("../../services/identity.service");
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
+const { firstNamesOf, nameFor } = require("../../helpers/stored-names.helper");
 const log = require("../../helpers/log.helper");
 const { wallClock } = require("../../helpers/clock.helper");
 const { positiveInt } = require("../../config/env");
@@ -145,17 +147,28 @@ const toFilters = async (q, revealed = true) => {
   return { filters, notice };
 };
 
+/**
+ * One page of customers. After the access code the page shows real details too, until the window ends (owner,
+ * 4 Dec 2026), read as a list's are (identity.forList): a customer still being read - or every customer, when the
+ * sign-in service cannot be read - keeps the masked copies for that moment.
+ *
+ * @param {object} q - The validated query.
+ * @param {object} paging - parseListQuery's paging.
+ * @param {boolean} [revealed=true] - The session has entered its access code.
+ * @returns {Promise<object>} The rows, paging, identity_revealed / identity_pending and any notice.
+ */
 const list = async (q, paging, revealed = true) => {
   const { filters, notice } = await toFilters(q, revealed);
   const { rows, total } = await queries.list(filters, paging);
-  const lookup = await identityFor(rows, undefined, revealed);
+  const lookup = revealed ? await identity.forList(rows.map((r) => r.id)) : null;
+  const row = (r) => (showsReal(revealed, lookup, r.id) ? shape(r, lookup, true) : { ...shape(r, null, false), identity: isPending(revealed, lookup, r.id) ? "pending" : "masked" });
   return {
-    rows: rows.map((r) => shape(r, lookup, revealed)),
+    rows: rows.map(row),
     total,
     page: paging.page,
     perPage: paging.perPage,
-    identity_revealed: revealed,
-    notice: [notice, rows.length ? identityNotice(lookup, revealed) : null].filter(Boolean).join(" ") || null,
+    ...listIdentity(revealed, lookup),
+    notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(" ") || null,
   };
 };
 
@@ -428,9 +441,21 @@ const dayText = (value) => {
   return Number.isNaN(d.getTime()) ? String(value) : wallClock(d).slice(0, 10);
 };
 
-/** What stands in the way of deleting: upcoming bookings (as guest or host) and an unpaid wallet. */
-const deletionBlockers = async (id) => {
+/**
+ * What stands in the way of deleting: upcoming bookings (as guest or host) and an unpaid wallet. The other person on
+ * each booking is named by the copy the booking keeps (a masked surname); after the access code they are named in
+ * full (owner, 4 Dec 2026), read as a list's are - at most 20 people.
+ *
+ * @param {number} id - The customer.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {Promise<{bookings: object[], wallet_cents: number, identity_revealed: boolean, identity_pending: number}>} The blockers.
+ */
+const deletionBlockers = async (id, revealed = false) => {
   const [bookings, walletCents] = await Promise.all([queries.activeBookings(id), queries.walletBalanceCents(id)]);
+  const otherOf = (b) => (Number(b.space_owner_id) === Number(id) ? Number(b.user_id) : Number(b.space_owner_id)) || null;
+  const others = bookings.map(otherOf).filter(Boolean);
+  const lookup = revealed && others.length ? await identity.forList(others) : null;
+  const firstNames = lookup && lookup.ok ? await firstNamesOf(others) : new Map();
   return {
     bookings: bookings.map((b) => ({
       booking_id: b.booking_id,
@@ -438,9 +463,10 @@ const deletionBlockers = async (id) => {
       checkin_time: b.checkin_time || "",
       space_name: b.space_name || "",
       role: Number(b.space_owner_id) === Number(id) ? "host" : "guest",
-      other_party: Number(b.space_owner_id) === Number(id) ? b.user_name || "" : b.space_owner_name || "",
+      other_party: nameFor({ id: otherOf(b), stored: Number(b.space_owner_id) === Number(id) ? b.user_name : b.space_owner_name, revealed, lookup, firstNames }),
     })),
     wallet_cents: walletCents,
+    ...listIdentity(revealed, lookup),
   };
 };
 
@@ -458,10 +484,10 @@ const refusal = (blockers) => {
 };
 
 /** GET .../deletion: everything the confirm dialog needs to explain what will happen. */
-const deletionPreview = async (id) => {
+const deletionPreview = async (id, revealed = false) => {
   const u = await queries.one(id);
   if (!u || u.access_level !== "front") return fail(404, "not_found", "That customer does not exist.");
-  const [blockers, graceDays, counts] = await Promise.all([deletionBlockers(id), queries.graceDays(), queries.counts(id)]);
+  const [blockers, graceDays, counts] = await Promise.all([deletionBlockers(id, revealed), queries.graceDays(), queries.counts(id)]);
   const state = isDeleted(u) ? (u.deletion_purged_at ? "purged" : "scheduled") : "active";
   return ok("Deletion check", "deletion_preview", {
     state,
@@ -471,6 +497,8 @@ const deletionPreview = async (id) => {
     can_delete: state !== "purged" && blockers.bookings.length === 0 && blockers.wallet_cents <= 0,
     blockers,
     will_remove: { dogs: counts.dogs.total, spaces: counts.spaces.total },
+    /* People on the blocking bookings still being read: while above 0 the dialog asks again a moment later. */
+    identity_pending: blockers.identity_pending,
   });
 };
 
@@ -480,12 +508,12 @@ const deletionPreview = async (id) => {
  *               job, or the person's next sign-in attempt) removes the data. Nothing is
  *               hard-deleted here, and no email, text or push is sent from here.
  */
-const deleteCustomer = async (id, mode, actor) => {
+const deleteCustomer = async (id, mode, actor, revealed = false) => {
   const u = await queries.one(id);
   if (!u || u.access_level !== "front") return fail(404, "not_found", "That customer does not exist.");
   if (u.deletion_purged_at) return fail(409, "purged", "This account has already been removed for good.");
 
-  const blockers = await deletionBlockers(id);
+  const blockers = await deletionBlockers(id, revealed);
   if (blockers.bookings.length || blockers.wallet_cents > 0) return refusal(blockers);
 
   const now = new Date();

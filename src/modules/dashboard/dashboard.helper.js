@@ -61,6 +61,7 @@ const resolvePeriod = ({ period = "this_month", from, to }, today = clock.today(
 const previousPeriod = ({ period, from, to }) => {
   if (period === "this_month" || period === "last_month") {
     const prevStart = addMonths(from, -1);
+    if (period === "last_month") return { from: prevStart, to: from };
     const length = daysBetween(from, to);
     const prevMonthDays = daysBetween(prevStart, from);
     return { from: prevStart, to: addDays(prevStart, Math.min(length, prevMonthDays)) };
@@ -143,6 +144,27 @@ function percentageChange(current, previous) {
   return Math.round((current - previous) * 1000 / previous) / 10;
 }
 
+/**
+ * Builds the labelled parts of a single population for dashboard charts.
+ *
+ * @param {number} total - The database count for the population.
+ * @param {Array} parts - Disjoint status groups with their recorded counts.
+ * @returns {object} The total and the percentage of that total for each group.
+ */
+function distribution(total, parts) {
+  return { total, rows: parts.map(([key, label, count]) => ({
+    key, label, count, percent: total ? Math.round(count * 1000 / total) / 10 : 0,
+  })) };
+}
+
+const filterOptions = {
+  periods: [{ value: 'this_month', label: 'This month' }, { value: 'last_month', label: 'Last month' },
+    { value: 'last_30_days', label: 'Last 30 days' }, { value: 'this_year', label: 'This year' }, { value: 'custom', label: 'Custom dates' }],
+  states: Object.entries(STATES).map(([value, names]) => ({
+    value, label: names[1].replace(/\b\w/g, char => char.toUpperCase()),
+  })),
+};
+
 const summary = async ({ period, from, to, state, refresh }) => {
   const today = clock.today();
   const range = resolvePeriod({ period, from, to }, today);
@@ -172,6 +194,24 @@ const summary = async ({ period, from, to, state, refresh }) => {
       const total = outcomes?.reduce((sum, item) => sum + item.count, 0) || 0;
       return {
         filters: { period: range.period, from: range.from, to: range.toInclusive, state: state || null },
+        filter_options: filterOptions,
+        charts: {
+          customers: customers && distribution(customers.total, [
+            ['verified', 'Verified', customers.verified], ['unverified', 'Not verified', customers.unverified],
+          ]),
+          dogs: dogs && distribution(dogs.total, [
+            ['active', 'Active', dogs.active], ['suspended', 'Suspended', dogs.suspended], ['inactive', 'Inactive', dogs.inactive],
+            ...(dogs.total > dogs.active + dogs.suspended + dogs.inactive
+              ? [['other', 'Needs review', dogs.total - dogs.active - dogs.suspended - dogs.inactive]] : []),
+          ]),
+          spaces: spaces && distribution(spaces.total, [
+            ['live', 'Live', spaces.live], ['not_live', 'Not live', spaces.not_live - spaces.drafts], ['drafts', 'Drafts', spaces.drafts],
+          ]),
+          money: current && previous && [
+            { name: 'Commission', current: current.commission_cents, previous: previous.commission_cents },
+            { name: 'Sales', current: current.sales_cents, previous: previous.sales_cents },
+          ],
+        },
         top_spaces: topSpaces && topSpaces.map(row => ({ ...row, percent: Math.round(1000 * row.count / topSpaces[0].count) / 10 })),
         booking_outcomes: outcomes && { total, rows: outcomes.map(item => ({ ...item, percent: total ? Math.round(item.count * 1000 / total) / 10 : 0 })) },
         compared_with: { from: before.from, to: addDays(before.to, -1) },
@@ -185,45 +225,161 @@ const summary = async ({ period, from, to, state, refresh }) => {
   );
 };
 
-const income = async ({ year, state, refresh }) => {
+/** Delivers the booked money and its monthly breakdown within one effective date and state scope. */
+const nValue = value => Number(value ?? 0);
+const income = async ({ year, period, from, to, state, refresh }) => {
   const today = clock.today();
   const wanted = year || Number(today.slice(0, 4));
+  const range = period ? resolvePeriod({ period, from, to }, today) : {
+    from: `${wanted}-01-01`, to: `${wanted + 1}-01-01`, toInclusive: `${wanted}-12-31`,
+  };
   const stateSpellings = state ? STATES[state] : null;
-  const key = JSON.stringify({ k: "income", year: wanted, state: state || null, today });
-  return cached(
-    key,
-    async () => {
+  const key = JSON.stringify({ k: "income", period, range, state: state || null, today });
+  return cached(key, async () => {
       const [rows, years] = await Promise.all([
-        queries.incomeByMonth({ from: `${wanted}-01-01`, to: `${wanted + 1}-01-01`, stateSpellings }),
-        queries.incomeYears(),
+        queries.incomeByMonth({ from: range.from, to: range.to, stateSpellings }), queries.incomeYears(),
       ]);
-      const byMonth = new Map(rows.map((r) => [Number(r.month), r]));
-      const months = Array.from({ length: 12 }, (_, i) => {
-        const r = byMonth.get(i + 1);
-        return {
-          month: i + 1,
-          bookings: r ? Number(r.bookings) : 0,
-          commission_cents: r ? Number(r.commission_cents) : 0,
-          sales_cents: r ? Number(r.sales_cents) : 0,
-        };
-      });
+      const rowKey = (y, m) => String(y) + '-' + String(m).padStart(2, '0');
+      const byMonth = new Map(rows.map(row => [rowKey(row.year || wanted, row.month), row]));
+      const months = [], monthDates = [];
+      for (let date = monthStart(range.from); date < range.to; date = addMonths(date, 1)) {
+        const r = byMonth.get(date.slice(0, 7));
+        months.push({ month: Number(date.slice(5, 7)), bookings: nValue(r?.bookings), commission_cents: nValue(r?.commission_cents), sales_cents: nValue(r?.sales_cents) });
+        monthDates.push(date);
+      }
       const totals = months.reduce(
         (acc, m) => ({ bookings: acc.bookings + m.bookings, commission_cents: acc.commission_cents + m.commission_cents, sales_cents: acc.sales_cents + m.sales_cents }),
         { bookings: 0, commission_cents: 0, sales_cents: 0 },
       );
       const peak = Math.max(...months.map(row => row.bookings));
-      const bookingTrend = months.map(row => ({
-        label: new Intl.DateTimeFormat('en-AU', { month: 'short', timeZone: 'UTC' }).format(Date.UTC(wanted, row.month - 1, 1)),
+      const dateLabel = new Intl.DateTimeFormat("en-AU", { month: "short", ...(range.from.slice(0, 4) !== range.toInclusive.slice(0, 4) ? { year: "numeric" } : {}), timeZone: "UTC" });
+      const bookingTrend = months.map((row, index) => ({
+        label: dateLabel.format(toDate(monthDates[index])),
         count: row.bookings,
         percent: peak ? Math.round(row.bookings * 1000 / peak) / 10 : 0,
       }));
-      return { year: wanted, state: state || null, years, months, totals, booking_trend: bookingTrend, generated_at: new Date().toISOString() };
+      const chartMonths = months.map((row, index) => ({
+        ...row, label: bookingTrend[index].label,
+        average_cents: row.bookings ? Math.round(row.sales_cents / row.bookings) : null,
+        commission_share: row.sales_cents > 0 ? Math.round(row.commission_cents * 10000 / row.sales_cents) / 100 : null,
+      }));
+      const currentYear = Number(today.slice(0, 4));
+      const firstYear = Math.min(years.first ?? currentYear, currentYear, wanted);
+      const lastYear = Math.max(years.last ?? currentYear, currentYear, wanted);
+      const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => lastYear - i);
+      return { filters: { from: range.from, to: range.toInclusive, state: state || null }, filter_options: filterOptions,
+        scope_label: period ? [range.from, range.toInclusive].map(key => key.split("-").reverse().join("/")).join(" – ") : String(wanted),
+        chart_months: chartMonths, year_options: yearOptions, year: wanted, state: state || null, years, months, totals, booking_trend: bookingTrend, generated_at: new Date().toISOString() };
     },
     { refresh },
   );
 };
 
+const stateCodes = new Map(Object.entries(STATES).flatMap(([code, variants]) => variants.map(value => [value, code])));
+const normal = value => String(value || '').trim().toLowerCase();
+const placeKey = (postcode, suburb, state) => [normal(postcode), normal(suburb), stateCodes.get(normal(state)) || normal(state)].join('|');
+
+/**
+ * Extends a camera's geographic bounds with a matched public locality.
+ *
+ * @param {object|null} box - The current bounds.
+ * @param {object} point - A locality with latitude and longitude.
+ * @returns {object} The extended bounds.
+ */
+function extendBounds(box, { latitude, longitude }) {
+  return box ? {
+    south: Math.min(box.south, latitude), north: Math.max(box.north, latitude),
+    west: Math.min(box.west, longitude), east: Math.max(box.east, longitude),
+  } : { north: latitude, south: latitude, east: longitude, west: longitude };
+}
+
+/**
+ * Groups mapped locality counts by state for the Australian overview.
+ *
+ * @param {object[]} points - Matched suburbs sorted by activity.
+ * @returns {object[]} Counted state markers and each state's camera bounds.
+ */
+function mapRegions(points) {
+  const regions = new Map();
+  for (const point of points) {
+    const code = point.state;
+    let region = regions.get(code);
+    if (!region) {
+      region = { id: 'state:' + code, code, label: filterOptions.states.find(item => item.value === code)?.label || code, count: 0, locations: 0, bounds: null, points: [] };
+      regions.set(code, region);
+    }
+    region.count += point.count;
+    region.locations++;
+    region.points.push({ id: point.id, label: point.suburb, count: point.count, latitude: point.latitude, longitude: point.longitude });
+    region.bounds = extendBounds(region.bounds, point);
+  }
+  return [...regions.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).map(region => ({ ...region,
+    latitude: (region.bounds.north + region.bounds.south) / 2,
+    longitude: (region.bounds.west + region.bounds.east) / 2,
+  }));
+}
+
+/**
+ * Places recorded activity at public suburb centres, retaining all unmatched counts.
+ *
+ * @param {object} filters - The same validated dates and state used by the dashboard summary.
+ * @returns {Promise<object>} The map layers, their totals and their matched localities.
+ */
+async function activityMap(filters) {
+  const range = resolvePeriod(filters, clock.today());
+  const state = filters.state || null;
+  const key = JSON.stringify(['space-localities', state]);
+  const layer = await cached(key, async () => {
+    const rows = await queries.activityByPlace({ stateSpellings: STATES[state] });
+    const suburbs = [...new Set(rows.filter(row => !normal(row.postcode) && normal(row.state)).map(row => String(row.suburb || '').trim()).filter(Boolean))];
+    const coords = await queries.postcodes([...new Set(rows.map(row => row.postcode).filter(Boolean))], suburbs);
+    const centres = new Map();
+    for (const c of coords) {
+      const latitude = Number(c.latitude), longitude = Number(c.longitude);
+      const id = placeKey(c.postcode, c.location, c.state);
+      // Australian postcodes include offshore islands beyond the mainland map extent.
+      if (Number.isFinite(latitude) && Number.isFinite(longitude) && latitude !== 0 && longitude !== 0 &&
+          Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 && !centres.has(id)) {
+        const storedName = String(c.location).trim();
+        const suburb = storedName === storedName.toUpperCase()
+          ? storedName.toLowerCase().replace(/(^|[\s'’-])\p{L}/gu, part => part.toUpperCase()).replace(/\b(cbd|raaf|hmas|gpo|lpo)\b/gi, part => part.toUpperCase())
+          : storedName;
+        centres.set(id, { id, state: stateCodes.get(normal(c.state)) || String(c.state).trim(), suburb, postcode: String(c.postcode), label: [suburb, c.state, c.postcode].filter(Boolean).join(' · '), latitude, longitude });
+      }
+    }
+    const bySuburb = new Map();
+    for (const centre of centres.values()) {
+      const key = placeKey('', centre.suburb, centre.state);
+      const previous = bySuburb.get(key);
+      if (previous === undefined) bySuburb.set(key, centre);
+      else if (previous?.id !== centre.id) bySuburb.set(key, null);
+    }
+    const places = new Map();
+    let total = 0, missing = 0;
+    for (const row of rows) {
+      const key = placeKey(row.postcode, row.suburb, row.state);
+      const centre = normal(row.postcode) ? centres.get(key) : bySuburb.get(key);
+      const count = Number(row.spaces) || 0;
+      total += count;
+      if (!centre) { missing += count; continue; }
+      if (!places.has(centre.id)) places.set(centre.id, { ...centre, spaces: 0 });
+      places.get(centre.id).spaces += count;
+    }
+    const points = [...places.values()].filter(place => place.spaces > 0)
+      .sort((a, b) => b.spaces - a.spaces || a.label.localeCompare(b.label))
+      .map(place => ({ ...place, count: place.spaces }));
+    return { key: 'spaces', label: 'Spaces', total, missing, mapped: total - missing, location_count: points.length,
+      scope_label: 'Current space listings', area_label: filterOptions.states.find(item => item.value === state)?.label || 'Australia',
+      points, bounds: points.reduce(extendBounds, null), regions: mapRegions(points),
+      top_locations: points.slice(0, 3).map(({ id, suburb, count }) => ({ id, label: suburb, count })) };
+  }, { refresh: filters.refresh });
+  return { layers: [layer], filters: { period: range.period, from: range.from, to: range.toInclusive, state } };
+}
+
 module.exports = {
+  cached,
+  filterOptions,
+  activityMap,
   summary,
   income,
   resolvePeriod,

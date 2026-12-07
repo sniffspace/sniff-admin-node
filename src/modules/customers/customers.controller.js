@@ -7,9 +7,9 @@ const { SORTS } = require("./customers.queries");
 const edit = require("./customers.edit");
 const account = require("./customers.account");
 const identityAccess = require("../../services/identity-access.service");
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+/* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
+   replaces the 26 Nov rule that kept them masked). An export stays masked: a downloaded file cannot expire. */
+const EXPORT_MASKED = false;
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
 const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
@@ -21,26 +21,16 @@ const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 const list = async (req, res) => {
   const q = req.validQuery;
   const paging = parseListQuery(q, { sortable: Object.keys(SORTS), defaultSort: "id", defaultOrder: "desc" });
-  const result = await helper.list(q, paging, LIST_MASKED);
-  return res.status(200).json({
-    success: "1",
-    message: "Customers",
-    type: "customer_list",
-    data: {
-      rows: result.rows,
-      total: result.total,
-      page: result.page,
-      per_page: result.perPage,
-      total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
-      identity_revealed: result.identity_revealed,
-      notice: result.notice,
-    },
+  const result = await helper.list(q, paging, revealed(req));
+  return response.list(res, "Customers", "customer_list", {
+    rows: result.rows, total: result.total, page: result.page, perPage: result.perPage,
+    identity_revealed: result.identity_revealed, identity_pending: result.identity_pending, notice: result.notice,
   });
 };
 
 // GET /export.csv
 const exportCsv = async (req, res) => {
-  const prepared = await helper.prepareExport(req.validQuery, LIST_MASKED);
+  const prepared = await helper.prepareExport(req.validQuery, EXPORT_MASKED);
   if (prepared.status !== "1") return answer(res, prepared);
   let closed = false;
   res.on("close", () => {
@@ -95,11 +85,11 @@ const showBank = async (req, res) =>
 
 // GET /:id/deletion
 const deletionPreview = async (req, res) =>
-  answer(res, await helper.deletionPreview(req.validParams.id));
+  answer(res, await helper.deletionPreview(req.validParams.id, revealed(req)));
 
 // POST /:id/delete
 const deleteCustomer = async (req, res) =>
-  answer(res, await helper.deleteCustomer(req.validParams.id, req.validBody.mode, actor(req)));
+  answer(res, await helper.deleteCustomer(req.validParams.id, req.validBody.mode, actor(req), revealed(req)));
 
 // POST /:id/restore
 const restoreCustomer = async (req, res) =>

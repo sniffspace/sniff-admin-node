@@ -83,6 +83,10 @@ email and password the page keeps in it are wiped), `token` is checked with Lara
 `/api/checkUserAuthApi`, then the same people rule as the password sign-in applies. Remove either
 key and the admin's own two-step form works as before.
 
+## Chat list and history
+
+The inbox and the message history accept `include_space_time=false` on `GET /api/chat` and `GET /api/chat/:id/messages`. This skips the historical booking lookup for screens that show a single timestamp. Omitting the option includes the space-local values where available. Message history uses `before_id` for earlier messages and returns the total for the complete search.
+
 ## Finance settings (host payouts, invoices, SniffBank)
 
 | Key | Needed for | Notes |
@@ -97,3 +101,36 @@ key and the admin's own two-step form works as before.
 Deploy day, once: copy the invoice PDFs the old admin already made (`<old site>/media/pdf/invoice/*.pdf`)
 into the new folder, or point `INVOICE_PDF_DIR` at the old folder - otherwise hosts' existing invoices
 disappear from the app's Invoices list (it only lists invoices whose file exists).
+
+All offset lists return the exact total and a `pagination` object with the displayed range, page choices, allowed page sizes and previous/next destinations. The Chat inbox accepts `archived=no` (Active) or `archived=yes` (Archive) and returns both tab counts for the current filters. A conversation is archived in the admin when neither participant has it active.
+
+The booking calendar accepts `month=current` or `YYYY-MM`, inclusive `date_from` and `date_to`, status and state. The month response supplies its grid, labels and permitted navigation. The selected day and the paged range follow the same access-code window as the Bookings list.
+
+`GET /api/time-conversions` accepts an ISO `instant`, the browser's IANA `computer_zone` and an optional `space_zone`. It requires a signed-in admin and returns a `time_conversion` envelope with rows containing `kind`, `code`, `note`, `time` and the full `date`. Invalid values return HTTP 400. Opening a time card makes this request on demand.
+
+### Dashboard reporting and record activity
+
+Dashboard readers can request these resources with the existing admin session.
+
+| Read | Result |
+| --- | --- |
+| `GET /api/dashboard` | Totals, comparison dates, labelled status groups and filter choices. |
+| `GET /api/dashboard/income` | Commission, sales, completed visits and monthly figures for the summary's period and state. An explicit `year` selects an annual view. Money values are integer cents. An undefined average or share is `null`. |
+| `GET /api/dashboard/map` | Current space listings grouped by public suburb centre for the selected state, with geographic bounds, an exact listing count and the number without a locality match. |
+| `GET /api/dashboard/map/records` | Named spaces at their saved listing coordinates with exact coverage and server pagination. Supports `state`, `search`, `page`, `per_page` and either `pin` or `unlocated=1`. Listings at identical coordinates share a pin. |
+| `GET /api/dashboard/options` | Available states and periods, including on an incomplete custom-date link. |
+| `GET /api/spaces/map-config` | The browser Maps configuration for dashboard viewers and space editors. The response sets `Cache-Control: no-store`. |
+| `GET /api/spaces/{id}/history` | That space's activity. Choose `source=app` or `source=old_site`. |
+| `GET /api/dogs/{id}/history` | That dog's activity. Free-text summaries require an open identity access window. |
+
+Dashboard summary and map accept `period`, `state` and inclusive `from` and `to` dates for custom periods. Bookings use confirmed and completed visits in that date range. Space totals reflect the listing inventory. A missing suburb match contributes to the total and the unlocated count. Node supplies page ranges, destinations and labels on paginated records.
+
+The space map requires `dashboard.view` and `spaces.view` to show records. It shows locality while locked and supplies the saved listing address after the existing access-code check. Reporting dates apply to bookings and finance. The map shows current space listings for the selected state and search.
+
+## Activity logs
+
+`GET /api/logs` returns the intersection of the selected Sydney dates, entry, person, type, reference, role and literal search. Either supported sort uses the entry ID to resolve ties. The pagination object supplies the range, page size and available destinations. On a small selection, reuse `snapshot` as `after` when requesting a numbered page. For a larger selection, use `cursor`, `previous_cursor` or `first_cursor` with the page supplied by Node. A null total means the search is still in progress. Exact totals and labelled row outcomes are calculated on the server.
+
+`GET /api/logs/types` returns actual type suggestions and identifies sampled counts. `GET /api/logs/:id` uses `text_page.next` and `text_page.previous` as the optional `part` for long stored text. Private payloads require the current access-code grant.
+
+`GET /api/logs/export` accepts the same filters and ordering. Supply the list's `snapshot` or `first_cursor` as `snapshot` to export the same selection. A final CSV record starting with `# continuation` supplies `after` for the next part. Send only that export cursor with the original filters when continuing. All four routes require `logs.view`. A busy worker returns HTTP 429 with `Retry-After`; a database deadline before streaming returns HTTP 503.

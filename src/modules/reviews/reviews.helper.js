@@ -1,10 +1,12 @@
 // Reviews list and record: who wrote it, about whom or what, on which booking
 // and space, and the stored text cleaned for reading. People are shown by first
-// name; a review's own page adds the real surname from the sign-in service once
-// this session has entered its access code. A list never asks for it (owner,
-// 26 Nov 2026: lists stay masked even after the code, as in myAdmin).
+// name; once this session has entered its access code the real surname is added
+// from the sign-in service - on a review's own page, and on the list too until the
+// window ends (owner, 4 Dec 2026), read as a list's are (identity.forList): someone
+// still being read shows by first name for that moment.
 const { queries, KIND_OF_TYPE } = require("./reviews.queries");
 const { identity } = require("../../services/identity.service");
+const { listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { addDays } = require("../dashboard/dashboard.helper");
@@ -99,21 +101,31 @@ const summarise = (rows) => {
   return out;
 };
 
-const list = async (q, paging) => {
+/**
+ * One page of reviews: people by first name, with their real surname after the access code.
+ *
+ * @param {object} q - The validated query.
+ * @param {object} paging - parseListQuery's paging.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {Promise<object>} The rows, paging, summary, identity_revealed / identity_pending and any notice.
+ */
+const list = async (q, paging, revealed = false) => {
   const { filters, notice } = await toFilters(q);
   const [rows, groups] = await Promise.all([queries.list(filters, paging), queries.summary(filters)]);
+  const lookup = revealed ? await identity.forList(peopleOf(rows)) : null;
   const total = groups.reduce((sum, group) => {
     const kindMatches = !filters.kinds?.length || filters.kinds.includes(KIND_OF_TYPE[Number(group.type)]);
     const statusMatches = !filters.status || String(group.status) === (filters.status === "shown" ? "1" : "0");
     return kindMatches && statusMatches ? sum + Number(group.n) : sum;
   }, 0);
   return {
-    rows: rows.map((r) => shape(r, null)),
+    rows: rows.map((r) => shape(r, lookup)),
     total,
     page: paging.page,
     perPage: paging.perPage,
     summary: summarise(groups),
-    notice,
+    ...listIdentity(revealed, lookup),
+    notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(" ") || null,
   };
 };
 

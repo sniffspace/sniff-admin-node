@@ -70,7 +70,7 @@ beforeEach(() => {
   fakeAccess = fakeLaravelAccess.install();
   sentCodes = fakeAccess.codes; // what Laravel would have emailed the admin
   for (const k of STUBS) saved[k] = queries[k];
-  Object.assign(saved, { lookup: identity.lookup, bank: identity.bankDetails, available: identity.available, check: laravel.checkEmailPassword });
+  Object.assign(saved, { lookup: identity.lookup, forList: identity.forList, bank: identity.bankDetails, available: identity.available, check: laravel.checkEmailPassword });
 
   queries.list = async () => ({ rows: [customerRow()], total: 1 });
   queries.one = async (id) => (id === 501 ? customerRow() : id === 1 ? { id: 1, access_level: "all" } : null);
@@ -87,6 +87,8 @@ beforeEach(() => {
     lookupCalls += 1;
     return { ok: true, byId: new Map([[501, { ...REAL }]]) };
   };
+  /* A list's read after the code (identity.forList, owner 4 Dec 2026): customer 501 already read. */
+  identity.forList = async (ids) => ({ ok: true, byId: new Map(ids.includes(501) ? [[501, { ...REAL }]] : []), pending: new Set() });
   identity.bankDetails = async (userId, bankIds) => {
     bankCalls += 1;
     bankArgs.push([userId, bankIds]);
@@ -105,6 +107,7 @@ afterEach(() => {
   access._reset();
   for (const k of STUBS) queries[k] = saved[k];
   identity.lookup = saved.lookup;
+  identity.forList = saved.forList;
   identity.bankDetails = saved.bank;
   identity.available = saved.available;
   laravel.checkEmailPassword = saved.check;
@@ -184,13 +187,15 @@ test("the export carries the masked values, never real ones", async () => {
 
 /* ---------------- after the code ---------------- */
 
-test("after the right code a customer's own page and bank show the real values; the list and the export stay masked (owner, 26 Nov 2026)", async () => {
+test("after the right code a customer's own page, bank AND the list show the real values; the export stays masked (owner, 4 Dec 2026)", async () => {
   const admin = await unlocked();
 
+  /* Owner, 4 Dec 2026: the list shows real details too until the window ends (replacing the 26 Nov rule). */
   const list = await admin.get("/api/customers");
-  assert.equal(list.body.data.rows[0].email, MASKED.masked_email);
-  assert.equal(list.body.data.rows[0].identity, "masked");
-  assert.equal(list.body.data.identity_revealed, false);
+  assert.equal(list.body.data.rows[0].email, REAL.email);
+  assert.equal(list.body.data.rows[0].identity, "ok");
+  assert.equal(list.body.data.identity_revealed, true);
+  assert.equal(list.body.data.identity_pending, 0);
 
   const one = await admin.get("/api/customers/501");
   assert.equal(one.body.data.customer.email, REAL.email);

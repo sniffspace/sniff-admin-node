@@ -27,9 +27,13 @@ router.use(requireAdmin);
  *     summary: List dogs with filters and dog, owner or exact booking-number search
  *     description: Search matches dog name, dog ID, dog number, owner ID, owner first name and exact booking number or numeric booking row ID. Real owner surname, email and mobile matches are available only while the admin identity access window is open. Count, pages and CSV export use the same filters.
  *     security: [{ bearerAuth: [] }]
- *     parameters: [{ in: query, name: search, schema: { type: string, maxLength: 100 } }]
+ *     parameters:
+ *       - { in: query, name: search, schema: { type: string, maxLength: 100 } }
+ *       - { in: query, name: sort, description: Every list column sorts on the server. Empty values go last in both directions and every order ends on the dog ID., schema: { type: string, enum: [id, name, breed, owner, gender, size, vaccination, created, status] } }
+ *       - { in: query, name: order, schema: { type: string, enum: [asc, desc] } }
+ *       - { in: query, name: state, description: The status on the dog's badge - the same SQL expression the list shows and the status sort uses., schema: { type: string, enum: [active, vaccination, suspended, review, inactive, draft] } }
  *     responses:
- *       200: { description: Paginated dogs with masked or access-gated owner details }
+ *       200: { description: Paginated dogs with masked or access-gated owner details; each row carries `state`, its status key }
  *       400: { description: Invalid filters }
  *       401: { description: Sign-in required }
  *       403: { description: Permission required }
@@ -38,6 +42,22 @@ router.get('/', requirePermission('dogs.view'), validate(v.list, 'query'), contr
 router.get('/options', requirePermission('dogs.view'), controller.options);
 router.get('/export.csv', requirePermission('dogs.export'), validate(v.list, 'query'), controller.exportCsv);
 router.post('/', requirePermission('dogs.edit'), validate(v.create), controller.create);
+/**
+ * @swagger
+ * /api/dogs/{id}/history:
+ *   get:
+ *     summary: Read a dog's recorded activity with exact pagination
+ *     description: Requires dogs.view. Page and per_page select the requested slice.
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+ *     responses:
+ *       200: { description: Recorded events for this dog }
+ *       400: { description: Invalid dog or page }
+ *       401: { description: Sign-in required }
+ *       403: { description: Dogs access required }
+ *       404: { description: Dog not found }
+ */
+router.get('/:id/history', requirePermission('dogs.view'), validate(v.idParam, 'params'), validate(v.history, 'query'), controller.history);
 router.get('/:id', requirePermission('dogs.view'), validate(v.idParam, 'params'), controller.one);
 router.patch('/:id/status', requirePermission('dogs.edit'), validate(v.idParam, 'params'), validate(v.status), controller.setStatus);
 /**

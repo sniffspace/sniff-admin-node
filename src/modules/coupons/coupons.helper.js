@@ -6,6 +6,7 @@ const { siteNow } = require('../../helpers/clock.helper');
 const { insertIdOf, dayOf } = require('../finance/finance.helper');
 const log = require('../../helpers/log.helper');
 const { identity } = require('../../services/identity.service');
+const { showsReal, listIdentity, listIdentityNotice } = require('../../helpers/list-identity.helper');
 
 const ok = (message, type, data) => ({ status: '1', code: 200, message, type, data });
 const fail = (code, type, message) => ({ status: '0', code, type, message });
@@ -56,8 +57,15 @@ async function options(kind, q, revealed = false) {
       const [count] = await select(`SELECT COUNT(*) AS total FROM dtm_user u WHERE ${condition}`, replacements);
       return Number(count.total);
     });
-    const lookup = revealed ? await identity.lookup(rows.map((r) => r.id), { exact: true }) : null;
-    return { rows: rows.map((r) => { const real = lookup?.ok ? lookup.byId.get(Number(r.id)) : null; return { id: Number(r.id), label: [r.firstname, revealed ? real?.lastname : r.lastname].filter(Boolean).join(' ') || `Customer #${r.id}`, detail: revealed ? real?.email || '' : r.email || '' }; }), total, page, perPage, notice };
+    /* After the access code a picker shows real surnames and emails too, until the window ends (owner, 4 Dec 2026),
+       read as a list's are; someone still being read shows the masked copy for a moment. */
+    const lookup = revealed ? await identity.forList(rows.map((r) => r.id)) : null;
+    const option = (r) => {
+      const shown = showsReal(revealed, lookup, r.id);
+      const real = shown ? lookup.byId.get(Number(r.id)) : null;
+      return { id: Number(r.id), label: [r.firstname, shown ? real?.lastname : r.lastname].filter(Boolean).join(' ') || `Customer #${r.id}`, detail: shown ? real?.email || '' : r.email || '' };
+    };
+    return { rows: rows.map(option), total, page, perPage, notice: [notice, listIdentityNotice(revealed, lookup)].filter(Boolean).join(' ') || null, ...listIdentity(revealed, lookup) };
   }
   if (!ids.length) where.push('s.is_deleted IS NULL');
   const from = 'FROM dtm_spaces s' + (search ? ' LEFT JOIN dtm_user u ON u.id = s.userid' : '');
@@ -96,7 +104,8 @@ async function list(q, paging, revealed = false) {
   const sort = sorts[paging.sort] || sorts.id;
   const order = paging.order === 'asc' ? 'ASC' : 'DESC';
   const rows = await select(`SELECT d.*, ${bookingCount} AS totalused FROM dtm_discount d WHERE ${condition} ORDER BY ${sort} ${order}, d.id ${order} LIMIT :limit OFFSET :offset`, { ...replacements, limit: paging.limit, offset: paging.offset });
-  return { rows: rows.map((r) => summary(r, today, revealed)), total: Number(count.total), page: paging.page, perPage: paging.perPage };
+  /* The codes are masked until the access code and in full after it, on the list too (owner, 4 Dec 2026). */
+  return { rows: rows.map((r) => summary(r, today, revealed)), total: Number(count.total), page: paging.page, perPage: paging.perPage, identity_revealed: Boolean(revealed), identity_pending: 0 };
 }
 async function one(id, revealed = false) {
   const [r] = await select(`SELECT d.*, ${bookingCount} AS totalused FROM dtm_discount d WHERE d.id = :id AND d.rule_type = 1 LIMIT 1`, { id });

@@ -93,15 +93,36 @@ test("rights: signed out 401; no booking right 403; booking_list reads but canno
   assert.equal((await viewer.get("/api/bookings/export.csv")).status, 403);
 });
 
-test("list: rows in the app's words with real surnames, status counts and paging", async () => {
-  const res = await (await as(1)).get("/api/bookings?per_page=10&page=1");
+test("list: rows in the app's words, status counts and paging; real surnames after the access code, masked copies before it", async () => {
+  /* Owner, 4 Dec 2026: after the code a list shows real details too, read through identity.forList (the record
+     page's read is never used for a list). */
+  const savedForList = identity.forList;
+  identity.forList = async (ids) => ({
+    ok: true,
+    byId: new Map(ids.map((i) => [Number(i), { lastname: i === 700 ? "Evans" : "O'Brien", email: `p${i}@example.com`, mobile: "0400 000 000" }])),
+    pending: new Set(),
+  });
+  let res;
+  let masked;
+  try {
+    res = await (await as(1)).get("/api/bookings?per_page=10&page=1");
+    masked = await (await as(1, { withAccessCode: false })).get("/api/bookings?per_page=10&page=1");
+  } finally {
+    identity.forList = savedForList;
+  }
   assert.equal(res.status, 200);
   assert.equal(res.body.success, "1");
   const [up, cancelled] = res.body.data.rows;
-  /* Owner, 26 Nov 2026: a list stays masked even after the code, as in myAdmin - the booking's own copies. */
-  assert.equal(up.guest.name, "Donna");
-  assert.equal(up.guest.identity, "masked");
-  assert.equal(up.host.name, "Sarah");
+  assert.equal(res.body.data.identity_revealed, true);
+  assert.equal(up.guest.name, "Donna Evans");
+  assert.equal(up.guest.email, "p700@example.com");
+  assert.equal(up.guest.identity, "ok");
+  assert.equal(up.host.name, "Sarah O'Brien");
+  /* Without the code: the booking's own masked copies. */
+  assert.equal(masked.body.data.identity_revealed, false);
+  assert.equal(masked.body.data.rows[0].guest.name, "Donna");
+  assert.equal(masked.body.data.rows[0].guest.identity, "masked");
+  assert.equal(masked.body.data.rows[0].host.name, "Sarah");
   assert.equal(up.status_label, "Upcoming");
   assert.equal(up.payment_label, "Card");
   assert.equal(up.booked, "2026-10-24T09:15:00.000Z", "UTC 22:15 is 09:15 next day in Sydney (shown as stored)");
@@ -152,7 +173,7 @@ test("filters reach SQL exactly: statuses, people, money, links, reviews", () =>
   assert.deepEqual(w.replacements.cancelledBy, ["host"]);
   assert.deepEqual(w.replacements.payments, ["0", "3"]);
   assert.match(w.where, /b\.total_price >= :totalMin AND b\.total_price <= :totalMax/);
-  assert.match(w.where, /LOWER\(b\.discount_type\) IN \('gift', 'giftcard'\)/);
+  assert.match(w.where, /\(LOWER\(TRIM\(COALESCE\(b\.discount_type, ''\)\)\) IN \('gift', 'giftcard'\)\)/);
   assert.match(w.where, /b\.paid_from_wallet > 0/);
   assert.match(w.where, /b\.ref_id > 0/);
   assert.match(w.where, /b\.booking_status = '4' AND NOT EXISTS \(SELECT 1 FROM dtm_review r WHERE r\.booking_id = b\.id AND r\.review_type IN \(0, 2\)\)/);
@@ -161,7 +182,7 @@ test("filters reach SQL exactly: statuses, people, money, links, reviews", () =>
   assert.equal(buildWhere({}).where, "1 = 1", "no is_deleted column test: deleted rows go by id");
   const d = buildWhere({ deleted_ids: [5, 9] });
   assert.match(d.where, /b\.id NOT IN \(:deletedIds\)/);
-  assert.match(buildWhere({ discount: "coupon" }).where, /NOT IN \('gift', 'giftcard'\)/);
+  assert.match(buildWhere({ discount: "coupon" }).where, /^\(b\.discountamout > 0 AND NOT LOWER\(TRIM\(COALESCE\(b\.discount_type, ''\)\)\) IN \('gift', 'giftcard'\)\)$/);
   assert.match(buildWhere({ link: "none" }).where, /b\.isinvitation <> '1' AND \(b\.ref_id IS NULL OR b\.ref_id = 0\)/);
 });
 
@@ -241,7 +262,7 @@ test("host earnings: the app's formula - plain, host-liable coupon (never the gu
 
 test("record: 404 for none; money, cancellation and every section; gift card counts as paid", async () => {
   const keep = {};
-  const names = ["one", "dogs", "log", "reschedules", "reviews", "wallet", "hostLedger", "linked", "invitations", "chat"];
+  const names = ["one", "dogs", "log", "reschedules", "reviews", "wallet", "hostLedger", "linked", "invitations", "chat", "giftCards"];
   for (const k of names) keep[k] = queries[k];
   const asked = {};
   const BOOKING = ROW({
@@ -258,6 +279,8 @@ test("record: 404 for none; money, cancellation and every section; gift card cou
   queries.linked = async () => [];
   queries.invitations = async () => [];
   queries.chat = async (keys) => ((asked.chat = keys), { messages: 3, last_at: "2026-10-23 01:00:00" });
+  /* 3 Dec 2026: a gift-card booking also reads its card (tests/bookings-giftcards-qc.test.js covers what it shows). */
+  queries.giftCards = async () => ({ cards: [], history: [] });
   try {
     const a = await as(1);
     const none = await a.get("/api/bookings/1");
@@ -375,14 +398,29 @@ test("scenarios: deleted 404; unlisted space; cancelled with no recorded cancell
   }
 });
 
-test("scenarios: a list and an export never ask the identity store (masked, as in myAdmin), so a store that is down changes nothing; a search that cannot run still stops an export", async () => {
+test("scenarios: with the code, a sign-in service that is down leaves the list on its masked copies with a plain notice; an export never reads real details; a search that cannot run still stops an export", async () => {
   identity.lookup = async () => {
-    throw new Error("a list or an export never reads real details (owner, 26 Nov 2026)");
+    throw new Error("a list or an export never uses the record page's read");
+  };
+  /* Owner, 4 Dec 2026: after the code a list reads its people (identity.forList); here the service is down. */
+  const savedForList = identity.forList;
+  let listReads = 0;
+  identity.forList = async () => {
+    listReads += 1;
+    return { ok: false, reason: "unreachable" };
   };
   const a = await as(1);
-  const res = await a.get("/api/bookings");
+  let res;
+  try {
+    res = await a.get("/api/bookings");
+  } finally {
+    identity.forList = savedForList;
+  }
+  assert.equal(listReads, 1);
   assert.equal(res.body.data.rows[0].host.identity, "masked");
   assert.equal(res.body.data.rows[0].host.name, "Sarah", "the booking's own copy");
+  assert.match(res.body.data.notice, /could not be loaded/, "the admin is told why the list is masked");
+  assert.equal(res.body.data.identity_pending, 0, "nothing to ask again for");
   identity.search = async () => ({ ok: false, reason: "unreachable" });
   const blocked = await a.get("/api/bookings/export.csv?search=evans");
   assert.equal(blocked.status, 503, "never export a partial search silently");
@@ -427,8 +465,14 @@ test("scenarios: every status code of the bookings routes", async () => {
   assert.doesNotMatch(JSON.stringify(down.body), /SELECT|dtm_booking|ECONNREFUSED/, "no SQL or internals in the answer");
 });
 
-test("CHANGE-2820: without the access code, names and emails are the booking's masked copies and the store is not asked", async () => {
+test("CHANGE-2820: without the access code, names and emails are the booking's masked copies and the store is not asked; with it, the list shows them in full (owner, 4 Dec 2026)", async () => {
   let lookups = 0;
+  let listReads = 0;
+  const savedForList = identity.forList;
+  identity.forList = async (ids) => {
+    listReads += 1;
+    return { ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: "REALSURNAME", email: "real@example.test", mobile: "0400000000" }])), pending: new Set() };
+  };
   identity.lookup = async (ids) => {
     lookups += 1;
     return { ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: "REALSURNAME", email: "real@example.test", mobile: "0400000000" }])) };
@@ -451,14 +495,23 @@ test("CHANGE-2820: without the access code, names and emails are the booking's m
   assert.equal(lookups, 0, "the sign-in store is not touched while masked");
   assert.doesNotMatch(JSON.stringify(res.body), /REALSURNAME|real@example\.test|0400000000/);
 
-  /* Owner, 26 Nov 2026: a list stays masked even after the code, as in myAdmin - only the booking's own page is real. */
-  const real = await as(1);
-  const res2 = await real.get("/api/bookings");
-  assert.equal(res2.body.data.rows[0].guest.name, "Donna E****");
-  assert.equal(res2.body.data.rows[0].guest.email, "do****@e****.com");
-  assert.equal(res2.body.data.rows[0].guest.identity, "masked");
-  assert.equal(res2.body.data.identity_revealed, false);
-  assert.equal(lookups, 0, "the sign-in store is still not asked for a list");
+  assert.equal(listReads, 0, "nor through the list's read");
+
+  /* Owner, 4 Dec 2026: after the code a list shows real details too, until the window ends - read through the
+     list's own read (identity.forList), never the record page's. This replaces the 26 Nov rule (lists masked). */
+  try {
+    const real = await as(1);
+    const res2 = await real.get("/api/bookings");
+    assert.equal(res2.body.data.rows[0].guest.name, "Donna REALSURNAME");
+    assert.equal(res2.body.data.rows[0].guest.email, "real@example.test");
+    assert.equal(res2.body.data.rows[0].guest.identity, "ok");
+    assert.equal(res2.body.data.identity_revealed, true);
+    assert.equal(res2.body.data.identity_pending, 0);
+    assert.equal(listReads, 1);
+    assert.equal(lookups, 0, "the record page's read is not used for a list");
+  } finally {
+    identity.forList = savedForList;
+  }
 });
 
 /*
@@ -493,6 +546,32 @@ test("record: the guest wallet and the host earnings are listed newest first", a
     /* Each row still carries its own figures: only the order changed. */
     assert.equal(res.body.data.wallet[0].balance_cents, 0);
     assert.equal(res.body.data.wallet[2].amount_cents, 2100);
+  } finally {
+    Object.assign(queries, keep);
+  }
+});
+
+/*
+ * BUG-3326: the old admin's "Mark as paid" stores the real moment in paid_date (its MySQL session runs on
+ * Sydney time), so a host entry paid at 07:56 on 2 November in Sydney is stored 2026-11-01 20:56 UTC - the
+ * client's own invoice prints "Payment Date: 02-11-2026" for it. The booking page names that Sydney day.
+ */
+test("record: a host entry's paid-out day is the Sydney day it was paid", async () => {
+  const keep = {};
+  const names = ["one", "dogs", "log", "reschedules", "reviews", "wallet", "hostLedger", "linked", "invitations", "chat"];
+  for (const k of names) keep[k] = queries[k];
+  queries.one = async (id) => (id === 47062 ? ROW({ booking_status: "4" }) : null);
+  for (const k of ["dogs", "log", "reschedules", "reviews", "wallet", "linked", "invitations"]) queries[k] = async () => [];
+  queries.chat = async () => ({ messages: 0, last_at: null });
+  queries.hostLedger = async () => [
+    { id: 41001, userid: 501, type: "c", description: "Booking id 50047062 Completed", amount: "16.00", balance: "116.00", is_paid: "1", paid_date: "2026-11-01 20:56:00", created_date: "2026-11-02 01:00:00", booking_id: "50047062" },
+  ];
+  try {
+    const res = await (await as(1)).get("/api/bookings/47062");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.host_ledger[0].paid_out, true);
+    assert.equal(res.body.data.host_ledger[0].paid_day, "2026-11-02");
+    assert.equal(res.body.data.host_ledger[0].paid_space_time, "02/11/2026, 7:56 am UTC+11:00", "the same moment on the booking's recorded offset");
   } finally {
     Object.assign(queries, keep);
   }

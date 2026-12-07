@@ -64,17 +64,24 @@ test("signed out 401; a role that can read no list 403; a role that can read one
   assert.equal((await bookings.get("/api/options/spaces?search=Big")).status, 200);
 });
 
-test("customers and spaces use the coupon pickers' own search, and stay masked even after the access code", async () => {
+test("customers, hosts and spaces use the coupon pickers' own search; the people pickers show real details after the access code (owner, 4 Dec 2026)", async () => {
+  const masked = await as(1);
+  assert.equal((await masked.get("/api/options/customers?search=Sar")).status, 200);
   const admin = await as(1, { code: true });
   const people = await admin.get("/api/options/customers?search=Sar&page=2");
   assert.equal(people.status, 200);
   assert.equal(people.body.type, "customer_options");
   assert.equal(people.body.data.rows[0].label, "Sarah S****");
+  assert.equal((await admin.get("/api/options/hosts?search=Sar")).body.type, "host_options");
   const spaces = await admin.get("/api/options/spaces?ids=565,566");
   assert.equal(spaces.body.type, "space_options");
+  /* Owner, 4 Dec 2026 (replacing the 26 Nov rule): a picker of people is asked for real details once the code is in.
+     The spaces picker shows no people, so it is never told. */
   assert.deepEqual(calls, [
-    { kind: "customers", q: { search: "Sar", page: 2 }, revealed: false },
-    { kind: "spaces", q: { ids: "565,566", page: 1 }, revealed: false },
+    { kind: "customers", q: { search: "Sar", page: 1 }, revealed: false },
+    { kind: "customers", q: { search: "Sar", page: 2 }, revealed: true },
+    { kind: "hosts", q: { search: "Sar", page: 1 }, revealed: true },
+    { kind: "spaces", q: { ids: "565,566", page: 1 }, revealed: undefined },
   ]);
 });
 

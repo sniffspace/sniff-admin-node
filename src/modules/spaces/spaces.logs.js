@@ -1,14 +1,16 @@
 // Space logs (myAdmin's space_log page, owner 30 Nov 2026: "old myadmin ki tarah"): every space
 // entry the site wrote to its log (dtm_log, log_type starting "space"), newest first, with the old
-// page's three filters - space number, space name and day. Read-only.
+// page's three filters - space number, space name and day. Read-only. The name kept on each entry is a masked copy;
+// after the access code the person is named in full until the window ends (owner, 4 Dec 2026), read as a list's are.
 //
-// dtm_log holds millions of rows on live and has no index on the space number, so:
-//  - it is never counted (a count reads the whole table); one extra row says whether a next page exists;
-//  - every read carries a time limit, and a search that cannot finish answers with a plain notice.
+// Both reads share the same statement snapshot, filters and execution budget.
 const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { wallText } = require("../../helpers/db-date.helper");
+const { identity } = require("../../services/identity.service");
+const { listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
+const { firstNamesOf, nameFor } = require("../../helpers/stored-names.helper");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 
@@ -28,12 +30,22 @@ const nextDay = (day) => {
  * One page of the site's space log.
  *
  * @param {{page: number, per_page: number, space_no?: number, space_name?: string, date?: string}} q - The validated query.
- * @returns {Promise<object>} The rows, a capped total and, when the read was too slow, a notice.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {Promise<object>} The rows, exact matching total, identity_revealed / identity_pending and, when the read was too
+ *   slow or the sign-in service could not be read, a notice.
  */
-async function list(q) {
+async function list(q, revealed = false, record = null) {
   const where = ["log_type LIKE 'space%'"];
-  const replacements = { limit: q.per_page + 1, offset: (q.page - 1) * q.per_page };
-  if (q.space_no) {
+  const replacements = { limit: q.per_page, offset: (q.page - 1) * q.per_page };
+  if (record) {
+    // Old-site entries use the published number, while the app prefixes the database row ID.
+    where.push(`(job_id = :published OR (job_id = :appRef AND NOT EXISTS (
+      SELECT 1 FROM dtm_spaces collision WHERE collision.space_id = :appRef AND collision.id <> :recordId
+    )))`);
+    replacements.published = Number(record.space_id) > 0 ? Number(record.space_id) : null;
+    replacements.appRef = Number('300' + record.id);
+    replacements.recordId = record.id;
+  } else if (q.space_no) {
     /* The old site and the admin file a space under its number; the app files it as "300" + its row id
        (sniff-node space.helper). A typed 1099 finds both. */
     where.push("job_id IN (:spaceNo, :spaceRef)");
@@ -51,21 +63,23 @@ async function list(q) {
     replacements.to = `${nextDay(q.date)} 00:00:00`;
   }
 
+  const predicate = where.join(" AND ");
   let found;
   try {
     [found] = await sequelize.query(
-      `SELECT ${hint()} id, user_id, user_name, user_type, log_type, description, space_name, job_id, changes_in_column, created_date, device
-       FROM dtm_log WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT :limit OFFSET :offset`,
+      `SELECT ${hint()} totals.matching_total, page_rows.*
+       FROM (SELECT COUNT(*) AS matching_total FROM dtm_log WHERE ${predicate}) AS totals
+       LEFT JOIN (SELECT id, user_id, user_name, user_type, log_type, description, space_name, job_id, changes_in_column, created_date, device
+                  FROM dtm_log WHERE ${predicate} ORDER BY id DESC LIMIT :limit OFFSET :offset) AS page_rows ON TRUE
+       ORDER BY page_rows.id DESC`,
       { replacements },
     );
   } catch (error) {
     if (!TOO_SLOW.test(String(error && error.message))) throw error;
-    return ok("Space logs", "space_log_list", { rows: [], total: 0, total_is_capped: false, page: q.page, per_page: q.per_page, total_pages: q.page, notice: SLOW_NOTICE });
+    return { status: "0", code: 503, type: "too_slow", message: SLOW_NOTICE };
   }
-
-  const more = found.length > q.per_page;
-  const rows = found.slice(0, q.per_page);
-
+  const total = Number(found[0].matching_total);
+  const rows = found.filter(row => row.id !== null);
   /* The log files a space under its NUMBER; the link to the space needs its row id. */
   const numbers = [...new Set(rows.map((r) => Number(r.job_id)).filter((n) => n > 0))];
   /* The app's "300" + row id form: the row id it names, when the reference has that shape. */
@@ -73,7 +87,7 @@ async function list(q) {
   const ids = [...new Set(numbers.map(rowIdOf).filter(Boolean))];
   const idByNumber = new Map();
   const rowIds = new Set();
-  if (numbers.length) {
+  if (!record && numbers.length) {
     const [spaces] = await sequelize.query(`SELECT id, space_id FROM dtm_spaces WHERE space_id IN (:numbers)${ids.length ? " OR id IN (:ids)" : ""}`, { replacements: { numbers, ids } });
     for (const s of spaces) {
       idByNumber.set(Number(s.space_id), Number(s.id));
@@ -95,7 +109,10 @@ async function list(q) {
     return text.split(",").map((c) => c.trim()).filter(Boolean).join(", ");
   };
 
-  const shown = (q.page - 1) * q.per_page + rows.length;
+  /* Who wrote each entry: after the code, the people of this page are read as a list's are. */
+  const people = rows.map((r) => Number(r.user_id)).filter((id) => id > 0);
+  const lookup = revealed && people.length ? await identity.forList(people) : null;
+  const firstNames = lookup && lookup.ok ? await firstNamesOf(people) : new Map();
   return ok("Space logs", "space_log_list", {
     rows: rows.map((r) => {
       const number = Number(r.job_id) > 0 ? Number(r.job_id) : null;
@@ -106,17 +123,21 @@ async function list(q) {
         summary: toDisplayText(r.description, { singleLine: true }).slice(0, 1000),
         changed: columnsOf(r.changes_in_column),
         device: String(r.device || "").trim(),
-        who: { id: Number(r.user_id) > 0 ? Number(r.user_id) : null, name: String(r.user_name || "").trim(), role: String(r.user_type || "").trim() },
-        space: { id: number ? spaceIdFor(number) : null, number, name: String(r.space_name || "").trim() },
+        who: {
+          id: Number(r.user_id) > 0 ? Number(r.user_id) : null,
+          name: nameFor({ id: Number(r.user_id) > 0 ? Number(r.user_id) : null, stored: r.user_name, revealed, lookup, firstNames }),
+          role: String(r.user_type || "").trim(),
+        },
+        space: { id: record ? Number(record.id) : number ? spaceIdFor(number) : null, number, name: String(r.space_name || "").trim() },
       };
     }),
-    /* Not a count: the rows reached so far. total_is_capped tells the screen to show it as "25+". */
-    total: shown,
-    total_is_capped: more,
+    total,
+    total_is_capped: false,
     page: q.page,
     per_page: q.per_page,
-    total_pages: q.page + (more ? 1 : 0),
-    notice: null,
+    total_pages: Math.max(1, Math.ceil(total / q.per_page)),
+    ...listIdentity(revealed, lookup),
+    notice: rows.length ? listIdentityNotice(revealed, lookup) : null,
   });
 }
 

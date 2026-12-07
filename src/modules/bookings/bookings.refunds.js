@@ -88,8 +88,9 @@ const shapeRefund = (l, notes) => {
     side: cancel.side || null,
     refund_rule_cents: cancel.refund_rule_cents ?? null,
     gift_card_restored_cents: cancel.gift_card_restored_cents || 0,
-    sent: state === "sent" && sent ? { method: sent.method, method_label: (METHODS[sent.method] || {}).label || sent.method, reference: sent.reference || "", note: sent.note || "", amount_cents: sent.amount_cents, by: sent.admin_name || "", at: sent.at, at_cancel: Boolean(sent.at_cancel) } : null,
-    closed: state === "none" && closed ? { reason: closed.reason || "", was_cents: closed.was_cents || 0, by: closed.admin_name || "", at: closed.at } : null,
+    sent: state === "sent" && sent ? { method: sent.method, method_label: (METHODS[sent.method] || {}).label || sent.method, reference: sent.reference || "", note: sent.note || "", amount_cents: sent.amount_cents, by: sent.admin_name || "", by_id: Number(sent.admin_id) || null, at: sent.at, at_cancel: Boolean(sent.at_cancel) } : null,
+    /* by_id: the admin, so the page can name them in full after the access code (the name kept here is a masked copy). */
+    closed: state === "none" && closed ? { reason: closed.reason || "", was_cents: closed.was_cents || 0, by: closed.admin_name || "", by_id: Number(closed.admin_id) || null, at: closed.at } : null,
   };
 };
 

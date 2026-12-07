@@ -110,7 +110,8 @@ test('dog filters combine with bound values and use a stable indexed ID order', 
   assert.equal(f.params.namePart, '%Rex\\%\\_%');
   assert.equal(f.sql.includes('Rex'), false);
   assert.equal(orderBy({ sort: 'id', order: 'desc' }), 'd.id DESC');
-  assert.equal(orderBy({ sort: 'breed', order: 'asc' }), 'd.breed ASC, d.id ASC');
+  // Owner, 3 Dec 2026: a dog with no breed goes last whichever way the column is sorted (was first going up).
+  assert.equal(orderBy({ sort: 'breed', order: 'asc' }), "(d.breed IS NULL OR TRIM(d.breed) = '') ASC, d.breed ASC, d.id ASC");
   assert.match(orderBy({ sort: 'status', order: 'desc' }), /CASE WHEN d\.draft = 1/);
   assert.match(orderBy({ sort: 'status', order: 'desc' }), /d\.id DESC$/);
 });
@@ -240,7 +241,8 @@ test('changed dog fields use app limits; unchanged legacy values remain editable
   assert.equal(strictChangeError('name', 'A'.repeat(15)), null);
   assert.match(strictChangeError('name', 'A'.repeat(16)), /15 characters/);
   assert.equal(strictChangeError('breed', 'A'.repeat(22)), null);
-  assert.match(strictChangeError('breed', 'A'.repeat(23)), /22 letters/);
+  // Owner, 3 Dec 2026: the new system's own words now (sniff-node "Maximum 22 characters allowed for breed").
+  assert.match(strictChangeError('breed', 'A'.repeat(23)), /Maximum 22 characters allowed for breed/);
   assert.equal(strictChangeError('weight', 200), null);
   assert.match(strictChangeError('weight', 201), /200 kg/);
   const oldQuery = sequelize.query;
@@ -274,13 +276,15 @@ test('new vaccination date resets reminder guards without dispatching anything',
     sequelize.transaction = async (fn) => fn({});
     log.writeActivity = async () => true;
     sequelize.query = async (sql, opts) => {
-      if (sql.startsWith('SELECT * FROM dtm_dogs')) return [[{ id: 9, userid: 42, name: 'Rex', vaccinationdate: '2027-01-01', suspend: '0' }]];
+      // Owner, 3 Dec 2026: a changed vaccination due date must be after today (the app's rule), so the new date here
+      // renews an expired one - the reminder guards still reset and nothing is sent.
+      if (sql.startsWith('SELECT * FROM dtm_dogs')) return [[{ id: 9, userid: 42, name: 'Rex', vaccinationdate: '2020-01-01', suspend: '1' }]];
       if (sql.startsWith('UPDATE dtm_dogs')) update = { sql, opts };
       return [[], {}];
     };
-    const result = await edit(9, { name: 'Rex', vaccinationdate: '2020-01-01' }, { id: 1, user: { id: 1 } });
+    const result = await edit(9, { name: 'Rex', vaccinationdate: '2031-01-01' }, { id: 1, user: { id: 1 } });
     assert.equal(result.status, '1');
-    assert.equal(update.opts.replacements.suspend, '1');
+    assert.equal(update.opts.replacements.suspend, '0');
     assert.match(update.sql, /vaccination_1m_reminder_sent_at = NULL/);
     assert.match(update.sql, /vaccination_suspend_push_sent_at = NULL/);
   } finally { sequelize.query = old.query; sequelize.transaction = old.transaction; log.writeActivity = old.activity; }

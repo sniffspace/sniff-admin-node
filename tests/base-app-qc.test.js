@@ -115,9 +115,12 @@ test("response.error: a driver string instead of a status becomes a plain 500 sy
   assert.deepEqual(m.out.body, { success: "0", type: "not_found", message: "Space not found.", data: { id: 5 } });
 
   m = made();
-  response.list(m.res, "Spaces", "space_list", { rows: [1, 2], total: 51, page: 3, perPage: 25 });
+  response.list(m.res, "Spaces", "space_list", { rows: [51], total: 51, page: 3, perPage: 25 });
   assert.equal(m.out.code, 200);
-  assert.deepEqual(m.out.body.data, { rows: [1, 2], total: 51, page: 3, per_page: 25, total_pages: 3 });
+  const { pagination, range, ...records } = m.out.body.data;
+  assert.deepEqual(records, { rows: [51], total: 51, page: 3, per_page: 25, total_pages: 3 });
+  assert.deepEqual(range, { from: 51, to: 51 });
+  assert.equal(pagination.summary, "Showing 51–51 of 51");
 });
 
 /* ===================== paging rules ===================== */

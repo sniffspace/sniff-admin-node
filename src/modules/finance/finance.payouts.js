@@ -10,11 +10,11 @@
 const { sequelize } = require("../../bootstrap/database");
 const lockHelper = require("../../helpers/lock.helper");
 const log = require("../../helpers/log.helper");
-const { siteNow, utcNow } = require("../../helpers/clock.helper");
+const { utcNow, siteDayOf } = require("../../helpers/clock.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
-const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, dayOf, escapeLike } = require("./finance.helper");
+const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, siteWallIso, escapeLike } = require("./finance.helper");
 const invoice = require("./invoice/invoice.file");
 const mail = require("./finance.payout-mail");
 
@@ -23,12 +23,24 @@ const PAYOUT_DESCRIPTION = "Sniffspace transferred balance to your bank account"
 const BUSY = "Someone else is paying this host right now. Please try again in a moment.";
 
 const BOOKING_ROW = "t.booking_id <> '0'";
-const CREDIT_IN = "(t.type = 'c' AND t.booking_date >= :start AND t.booking_date < :next)";
+/* BUG-3326: booking_date is a TIMESTAMP holding a real instant (the old site saved Sydney midnight, the app
+   00:00 UTC of the visit day), so a credit belongs to the Sydney month of that instant, [startUtc, nextUtc) -
+   the month the old admin paid it in and its invoice lists it under. */
+const CREDIT_IN = "(t.type = 'c' AND t.booking_date >= :startUtc AND t.booking_date < :nextUtc)";
 /* The app's frame for a debit's month (BUG-2126/2399): created_date in the row's own zone; no zone = no shift. */
 const SHIFTED = "(t.created_date + INTERVAL CAST(COALESCE(NULLIF(t.user_time_zone, ''), '0') AS SIGNED) MINUTE)";
-const DEBIT_DATE = `CASE WHEN t.description LIKE 'Reversal of transaction #%.%' OR t.description LIKE 'Correction of transaction #%.%' THEN t.booking_date ELSE ${SHIFTED} END`;
-const DEBIT_IN = `(t.type = 'd' AND ${DEBIT_DATE} >= :start AND ${DEBIT_DATE} < :next)`;
+/* A reversal or correction carries its original's visit day in booking_date (finance.correction), so it follows that day's month. */
+const CORRECTION_ROW = "(t.description LIKE 'Reversal of transaction #%.%' OR t.description LIKE 'Correction of transaction #%.%')";
+const DEBIT_IN = `(t.type = 'd' AND CASE WHEN ${CORRECTION_ROW} THEN (t.booking_date >= :startUtc AND t.booking_date < :nextUtc) ELSE (${SHIFTED} >= :start AND ${SHIFTED} < :next) END)`;
 const IN_MONTH = `(${CREDIT_IN} OR ${DEBIT_IN})`;
+
+/**
+ * The replacements IN_MONTH reads, for one month.
+ *
+ * @param {ReturnType<typeof monthWindow>} win - The month.
+ * @returns {{start: string, next: string, startUtc: string, nextUtc: string}} Its bounds in both frames.
+ */
+const monthParams = (win) => ({ start: win.start, next: win.next, startUtc: win.startUtc, nextUtc: win.nextUtc });
 
 const SUMS = `
   SUM(CASE WHEN ${CREDIT_IN} THEN 1 ELSE 0 END) AS c_n, SUM(CASE WHEN ${CREDIT_IN} THEN t.amount ELSE 0 END) AS c_sum,
@@ -97,7 +109,70 @@ const hostsInfo = async (ids, revealed = false) => {
 
 /* ---------------- the month list ---------------- */
 
-const SORTS = Object.freeze({ amount_cents: true, name: true, host_id: true, paid_at: true });
+const SORTS = Object.freeze({ amount_cents: true, name: true, host_id: true, paid_at: true, credits_cents: true, debits_cents: true, spaces: true, invoice: true, bank: true, status: true });
+
+/**
+ * What a paid month still needs, the most pressing first (owner, 3 Dec 2026: row colours on Host completed
+ * payments): rows added after it was paid that are not settled yet, no invoice file where the host's app
+ * reads it, settled at $0.00 (the debits were as large as the credits, so nothing was transferred), or paid.
+ *
+ * @param {number} amountCents - What was settled.
+ * @param {boolean} invoiceExists - Whether the month's invoice file is in the invoice folder.
+ * @param {boolean} moreToSettle - Whether the host also has unpaid rows in the same month.
+ * @returns {"more_to_settle"|"no_invoice"|"zero"|"paid"} The month's state.
+ */
+const paidStatus = (amountCents, invoiceExists, moreToSettle) =>
+  moreToSettle ? "more_to_settle" : !invoiceExists ? "no_invoice" : amountCents === 0 ? "zero" : "paid";
+
+/** A host's bank account for a payout, as the list shows it: on file, changed in the last month, or missing. */
+const bankState = (bank) => (!bank.on_file ? "missing" : bank.changed_recently ? "changed" : "ready");
+
+/* Each status sorts in the order its colour key lists it. */
+const BANK_RANK = Object.freeze({ ready: 0, changed: 1, missing: 2 });
+const STATUS_RANK = Object.freeze({ paid: 0, zero: 1, no_invoice: 2, more_to_settle: 3 });
+
+/* The value each column sorts by; null is a value that is not there, which goes last whichever way the column sorts. */
+const SORT_VALUE = Object.freeze({
+  amount_cents: (r) => r.amount_cents,
+  credits_cents: (r) => r.credits_cents,
+  debits_cents: (r) => r.debits_cents,
+  name: (r) => r.host.name,
+  host_id: (r) => r.id,
+  spaces: (r) => r.host.spaces || null,
+  paid_at: (r) => (r.paid_at && Number.isFinite(Date.parse(r.paid_at)) ? Date.parse(r.paid_at) : null),
+  invoice: (r) => (r.invoice.exists ? 0 : 1),
+  bank: (r) => BANK_RANK[bankState(r.host.bank)],
+  status: (r) => (r.status ? STATUS_RANK[r.status] : null),
+});
+
+// One collator, made once: localeCompare with a locale builds a new one for every comparison (about 3 ms
+// a sort on a 47-host month); the order is the same.
+const NAME_ORDER = new Intl.Collator("en-AU", { sensitivity: "base" });
+
+/**
+ * Sorts a month's rows by one column: a missing value last in both directions, the host id settling a tie,
+ * so a page never repeats or skips a host.
+ *
+ * @param {object[]} rows - The month's rows.
+ * @param {string} sort - A key of SORTS (anything else sorts by the amount).
+ * @param {"asc"|"desc"} order - The direction.
+ * @returns {object[]} The same rows, sorted.
+ */
+const sortRows = (rows, sort, order) => {
+  const dir = order === "asc" ? 1 : -1;
+  const value = SORT_VALUE[sort] || SORT_VALUE.amount_cents;
+  return rows.sort((a, b) => {
+    const x = value(a);
+    const y = value(b);
+    if (x === null || y === null) {
+      if (x !== y) return x === null ? 1 : -1;
+    } else {
+      const c = typeof x === "string" ? NAME_ORDER.compare(x, y) : x - y;
+      if (c) return c * dir;
+    }
+    return (a.id - b.id) * dir;
+  });
+};
 
 /**
  * Every host with something for the month: to pay (unpaid rows) or paid (rows marked paid).
@@ -106,12 +181,13 @@ const SORTS = Object.freeze({ amount_cents: true, name: true, host_id: true, pai
 const list = async (q, paging, revealed = false) => {
   const win = monthWindow(q.month, q.year);
   const state = q.state === "paid" ? "paid" : "to_pay";
-  const params = { start: win.start, next: win.next };
+  const params = monthParams(win);
   const [[unpaid], [paid]] = await Promise.all([
     sequelize.query(`SELECT ${hint()} t.userid, ${SUMS} FROM dtm_transaction t WHERE t.is_paid = '0' AND ${BOOKING_ROW} AND ${IN_MONTH} GROUP BY t.userid`, { replacements: params }),
     sequelize.query(`SELECT ${hint()} t.userid, ${SUMS}, MAX(t.paid_date) AS paid_at FROM dtm_transaction t WHERE t.is_paid = '1' AND ${BOOKING_ROW} AND ${IN_MONTH} GROUP BY t.userid`, { replacements: params }),
   ]);
   const chosen = state === "paid" ? paid : unpaid;
+  const stillToSettle = new Set(unpaid.map((r) => Number(r.userid)));
   let hostIds = chosen.map((r) => Number(r.userid));
   let notice = null;
   if (q.search) {
@@ -146,20 +222,13 @@ const list = async (q, paging, revealed = false) => {
       debits_cents: sums.debits_cents,
       amount_cents: sums.to_pay_cents,
       fingerprint: state === "to_pay" ? sums.fingerprint : null,
-      paid_at: state === "paid" ? (s.paid_at instanceof Date ? s.paid_at.toISOString() : s.paid_at ? `${String(s.paid_at).slice(0, 19).replace(" ", "T")}.000Z` : null) : null,
+      paid_at: state === "paid" ? siteWallIso(s.paid_at) : null,
       invoice: { exists: file.exists, name: file.name, made_at: file.made_at },
       can_pay: state === "to_pay" && !isFuture(win.month, win.year) && (sums.to_pay_cents === 0 || host.bank.on_file),
+      status: state === "paid" ? paidStatus(sums.to_pay_cents, file.exists, stillToSettle.has(id)) : null,
     };
   };
-  let rows = hostIds.map(rowFor);
-  const dir = paging.order === "asc" ? 1 : -1;
-  const by = {
-    amount_cents: (a, b) => a.amount_cents - b.amount_cents,
-    name: (a, b) => a.host.name.localeCompare(b.host.name, "en-AU", { sensitivity: "base" }),
-    host_id: (a, b) => a.id - b.id,
-    paid_at: (a, b) => String(a.paid_at || "").localeCompare(String(b.paid_at || "")),
-  }[paging.sort] || ((a, b) => a.amount_cents - b.amount_cents);
-  rows.sort((a, b) => by(a, b) * dir || (a.id - b.id) * dir);
+  let rows = sortRows(hostIds.map(rowFor), paging.sort, paging.order);
   const total = rows.length;
   const summary = {
     hosts: total,
@@ -178,7 +247,7 @@ const detail = async (hostId, month, year, revealed = false) => {
   const win = monthWindow(month, year);
   const [[exists]] = await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id = :hostId`, { replacements: { hostId } });
   if (!exists) return fail(404, "not_found", "That host does not exist.");
-  const params = { hostId, start: win.start, next: win.next };
+  const params = { hostId, ...monthParams(win) };
   const [[rows], [[unpaidSums]], [[paidSums]]] = await Promise.all([
     sequelize.query(
       `SELECT ${hint()} t.id, t.userid, t.type, t.booking_id, t.description, t.amount, t.liablities_amount, t.balance, t.is_paid, t.paid_date, t.booking_date, t.created_date
@@ -203,12 +272,12 @@ const detail = async (hostId, month, year, revealed = false) => {
       amount_cents: cents(r.amount),
       liability_cents: cents(r.liablities_amount),
       booking: { code: String(r.booking_id || ""), id: Number(bookings.get(r)?.id) || null },
-      booking_date: dayOf(r.booking_date),
+      booking_date: siteDayOf(r.booking_date),
       created_at: isoOf(r.created_date),
       created_space_time: spaceTime(r.created_date, bookings.get(r)),
-      paid_space_time: spaceTime(r.paid_date, bookings.get(r), "sydney"),
+      paid_space_time: spaceTime(r.paid_date, bookings.get(r)),
       paid: String(r.is_paid) === "1",
-      paid_at: r.paid_date ? (r.paid_date instanceof Date ? r.paid_date.toISOString() : `${String(r.paid_date).slice(0, 19).replace(" ", "T")}.000Z`) : null,
+      paid_at: siteWallIso(r.paid_date),
     })),
     to_pay: { ...toPay, can_pay: toPay.credit_rows + toPay.debit_rows > 0 && !isFuture(month, year) && (toPay.to_pay_cents === 0 || host.bank.on_file) },
     paid: { credit_rows: settled.credit_rows, debit_rows: settled.debit_rows, credits_cents: settled.credits_cents, debits_cents: settled.debits_cents, amount_cents: settled.to_pay_cents },
@@ -276,7 +345,7 @@ const markPaid = async (hostId, body, actor) => {
         if (!host) throw new Refused(fail(404, "not_found", "That host does not exist."));
         const [rows] = await sequelize.query(
           `SELECT t.id, t.type, t.amount FROM dtm_transaction t WHERE t.userid = :hostId AND t.is_paid = '0' AND ${BOOKING_ROW} AND ${IN_MONTH} ORDER BY t.id FOR UPDATE`,
-          { replacements: { hostId, start: win.start, next: win.next }, transaction },
+          { replacements: { hostId, ...monthParams(win) }, transaction },
         );
         if (!rows.length) throw new Refused(fail(409, "already_paid", `${win.label} is already marked as paid for this host - nothing was changed and no email was sent.`));
         const credits = rows.filter((r) => r.type === "c");
@@ -299,7 +368,8 @@ const markPaid = async (hostId, body, actor) => {
           const [[account]] = await sequelize.query("SELECT w.id FROM dtm_customer_withdraw_methods w WHERE w.userid = :hostId AND w.is_default = '1' ORDER BY w.id LIMIT 1", { replacements: { hostId }, transaction });
           if (!account) throw new Refused(fail(409, "no_bank", "This host has no bank account on file, so the money cannot have been transferred. Ask them to add one in the app first."));
         }
-        const paidAt = siteNow(); // the old admin's paid_date: the Sydney clock
+        /* The real moment, as the old admin's Sydney session stores it (BUG-3326): its invoice prints this as the Sydney day it was paid. */
+        const paidAt = utcNow();
         const ids = rows.map((r) => Number(r.id));
         const marked = await sequelize.query("UPDATE dtm_transaction SET is_paid = '1', paid_date = :paidAt WHERE id IN (:ids) AND is_paid = '0'", { replacements: { paidAt, ids }, transaction });
         if (affectedOf(marked) !== ids.length) throw new Refused(fail(409, "changed", "Someone else changed this host's month at the same moment. Please look at it again."));
@@ -313,7 +383,7 @@ const markPaid = async (hostId, body, actor) => {
             await sequelize.query(
               `INSERT INTO dtm_transaction (userid, booking_id, type, description, amount, liablities_amount, balance, is_paid, booking_date, created_date, user_time_zone)
                VALUES (:hostId, '0', 'd', :description, :amount, 0, :balance, '0', :bookingDate, :createdDate, '1')`,
-              { replacements: { hostId, description: PAYOUT_DESCRIPTION, amount: dollars(pay), balance: dollars(balanceCents), bookingDate: siteNow(), createdDate: utcNow() }, transaction },
+              { replacements: { hostId, description: PAYOUT_DESCRIPTION, amount: dollars(pay), balance: dollars(balanceCents), bookingDate: paidAt, createdDate: paidAt }, transaction },
             ),
           );
         }
@@ -373,7 +443,7 @@ const markPaidMany = async (body, actor) => {
 const remakeInvoice = async (hostId, body, actor) => {
   const win = monthWindow(body.month, body.year);
   const [[paidRows]] = await sequelize.query(`SELECT ${hint()} COUNT(*) AS n FROM dtm_transaction t WHERE t.userid = :hostId AND t.is_paid = '1' AND ${BOOKING_ROW} AND ${IN_MONTH}`, {
-    replacements: { hostId, start: win.start, next: win.next },
+    replacements: { hostId, ...monthParams(win) },
   });
   if (!Number(paidRows && paidRows.n)) return fail(409, "not_paid", `Nothing has been paid for ${win.label} yet, so there is no invoice to make.`);
   const made = await invoice.makeInvoice(hostId, body.month, body.year);
@@ -436,4 +506,4 @@ const exportCsv = async (q, actor, canSeeBank) => {
   return ok("Export", "payouts_export", { csv: out, file: `sniffspace-host-payouts-${q.year}-${String(q.month).padStart(2, "0")}-${q.state === "paid" ? "paid" : "to-pay"}.csv` });
 };
 
-module.exports = { list, detail, bank, markPaid, markPaidMany, remakeInvoice, invoiceFile, exportCsv, SORTS, PAYOUT_DESCRIPTION, settle, IN_MONTH, BOOKING_ROW };
+module.exports = { list, detail, bank, markPaid, markPaidMany, remakeInvoice, invoiceFile, exportCsv, SORTS, paidStatus, sortRows, PAYOUT_DESCRIPTION, settle, IN_MONTH, BOOKING_ROW };

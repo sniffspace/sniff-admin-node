@@ -31,12 +31,14 @@ const ROW = (o) => ({
 let db;
 let sqls;
 let lookups;
+let listReads;
 const saved = {};
 beforeEach(() => {
   authHelper.resetLockouts();
   identityAccessStore._reset();
   sqls = [];
   lookups = [];
+  listReads = [];
   saved.query = sequelize.query;
   sequelize.query = async (sql, options = {}) => {
     const text = String(sql);
@@ -46,10 +48,16 @@ beforeEach(() => {
     if (text.includes("STR_TO_DATE(b.checkin_time")) return [[ROW(), ROW({ id: 47063, booking_id: "50047063", checkin_time: "01:00 pm", booking_status: "3", cancel_by: "guest" })].slice(0, options.replacements.limit), []];
     return [[], []];
   };
-  Object.assign(saved, { lookup: identity.lookup, check: laravel.checkEmailPassword });
+  Object.assign(saved, { lookup: identity.lookup, forList: identity.forList, check: laravel.checkEmailPassword });
+  const realOf = (ids) => new Map(ids.map((i) => [Number(i), { lastname: Number(i) === 700 ? "Evans" : "O'Brien", email: `p${i}@example.com`, mobile: "0400 000 000" }]));
   identity.lookup = async (ids) => {
     lookups.push(ids);
-    return { ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: i === 700 ? "Evans" : "O'Brien", email: `p${i}@example.com`, mobile: "0400 000 000" }])) };
+    return { ok: true, byId: realOf(ids) };
+  };
+  /* The day is a list: after the code it reads its people through identity.forList (owner, 4 Dec 2026). */
+  identity.forList = async (ids) => {
+    listReads.push(ids.map(Number));
+    return { ok: true, byId: realOf(ids), pending: new Set() };
   };
   db = fakeDb.install({ Roll: ROLES, ModuleAction: ACTIONS, RollAction: [{ roll_id: 8, action_id: 301 }], User: [person(1, 1), person(4, 8)] });
   laravel.checkEmailPassword = async (email, password) => {
@@ -61,6 +69,7 @@ afterEach(() => {
   db.restore();
   sequelize.query = saved.query;
   identity.lookup = saved.lookup;
+  identity.forList = saved.forList;
   laravel.checkEmailPassword = saved.check;
 });
 
@@ -122,7 +131,7 @@ test("month: one grouped read on the status + date index, every status by defaul
 test("month and day: the status and state filters reach SQL as bound values (every spelling of the state)", async () => {
   await (await as(1)).get("/api/bookings/calendar/month?month=2026-11&status=upcoming&status=completed&state=nsw");
   const q = sqls.find((s) => s.sql.includes("GROUP BY d"));
-  assert.deepEqual(q.replacements.statuses, ["1", "4"]);
+  assert.deepEqual(q.replacements.statuses, ["1", "3", "4"], "the month counts every status for its tabs in one query");
   assert.match(q.sql, /b\.space_id IN \(SELECT s\.id FROM dtm_spaces s WHERE LOWER\(TRIM\(s\.state\)\) IN \(:stateSpellings\)\)/);
   assert.deepEqual(q.replacements.stateSpellings, ["nsw", "new south wales"]);
   sqls = [];
@@ -132,7 +141,7 @@ test("month and day: the status and state filters reach SQL as bound values (eve
   assert.deepEqual(d.replacements.stateSpellings, ["wa", "western australia"]);
 });
 
-test("day: that day only, in visit-time order, capped; rows in the list's own shape, masked even after the code (owner, 26 Nov 2026)", async () => {
+test("day: that day only, in visit-time order, capped; rows in the list's own shape, real details after the code (owner, 4 Dec 2026)", async () => {
   const res = await (await as(1)).get("/api/bookings/calendar/day?date=2026-11-02");
   assert.equal(res.status, 200);
   const q = sqls.find((s) => s.sql.includes("STR_TO_DATE"));
@@ -145,20 +154,23 @@ test("day: that day only, in visit-time order, capped; rows in the list's own sh
   assert.equal(d.date, "2026-11-02");
   assert.equal(d.total, 2);
   assert.equal(d.truncated, false);
-  /* Owner, 26 Nov 2026: the day is a list, so it stays masked even after the code, as in myAdmin. */
-  assert.equal(d.identity_revealed, false);
+  /* Owner, 4 Dec 2026 (replacing the 26 Nov rule): after the code the day shows real details too, until the window ends. */
+  assert.equal(d.identity_revealed, true);
+  assert.equal(d.identity_pending, 0);
   const [up, cancelled] = d.rows;
   assert.equal(up.code, "50047062");
   assert.equal(up.status, "upcoming");
   assert.equal(up.from, "09:00 am");
-  assert.equal(up.guest.name, "Donna");
-  assert.equal(up.guest.identity, "masked");
-  assert.equal(up.host.name, "Sarah");
+  assert.equal(up.guest.name, "Donna Evans");
+  assert.equal(up.guest.email, "p700@example.com");
+  assert.equal(up.guest.identity, "ok");
+  assert.equal(up.host.name, "Sarah O'Brien");
   assert.equal(up.dogs, 2);
   assert.equal(up.paid_cents, 2100);
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.cancelled_by, "guest");
-  assert.deepEqual(lookups, [], "the sign-in store is never asked for a list");
+  assert.equal(listReads.length, 1, "one read for the day's people");
+  assert.deepEqual(lookups, [], "a list never uses the read of a record page");
 });
 
 test("CHANGE-2820: without the access code the day shows the booking's masked copies and never asks the store", async () => {
@@ -171,6 +183,7 @@ test("CHANGE-2820: without the access code the day shows the booking's masked co
   assert.equal(d.rows[0].guest.identity, "masked");
   assert.equal(d.rows[0].host.identity, "masked");
   assert.deepEqual(lookups, []);
+  assert.deepEqual(listReads, [], "nothing is read before the code");
   assert.doesNotMatch(JSON.stringify(d), /Evans|O'Brien|example\.com/);
 });
 

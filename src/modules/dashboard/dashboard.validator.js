@@ -22,10 +22,7 @@ const state = Joi.string()
 
 const refresh = Joi.string().valid("0", "1").messages({ "any.only": "Refresh must be 0 or 1." });
 
-module.exports = {
-  day,
-  isRealDay,
-  summary: Joi.object({
+const summary = Joi.object({
     period: Joi.string()
       .valid(...PERIODS)
       .default("this_month")
@@ -44,14 +41,23 @@ module.exports = {
       if (value.from > value.to) return helpers.message("The start date must be on or before the end date.");
       if (daysBetween(value.from, addDays(value.to, 1)) > MAX_CUSTOM_DAYS) return helpers.message("Choose a period of 3 years or less.");
       return value;
-    }),
-  income: Joi.object({
-    year: Joi.number().integer().min(2015).max(2100).messages({
-      "number.base": "Year must be a number.",
-      "number.min": "Choose a year from 2015.",
-      "number.max": "Choose a year up to 2100.",
-    }),
-    state,
-    refresh,
+    });
+
+const annualIncome = Joi.object({
+  year: Joi.number().integer().min(2015).max(2100).messages({
+    'number.base': 'Year must be a number.', 'number.min': 'Choose a year from 2015.', 'number.max': 'Choose a year up to 2100.',
   }),
-};
+  state,
+  refresh,
+});
+const income = Joi.alternatives().conditional(Joi.object({ period: Joi.exist() }).unknown(), { then: summary, otherwise: annualIncome });
+
+const { listQuerySchema } = require('../../helpers/pagination.helper');
+const mapRecords = summary.concat(listQuerySchema()).keys({
+  sort: Joi.forbidden(), order: Joi.forbidden(),
+  layer: Joi.string().valid('spaces'),
+  pin: Joi.number().integer().positive().max(2147483647),
+  unlocated: Joi.string().valid('1'),
+}).oxor('pin', 'unlocated');
+
+module.exports = { day, isRealDay, summary, income, mapRecords };

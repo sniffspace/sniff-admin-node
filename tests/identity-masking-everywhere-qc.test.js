@@ -27,6 +27,7 @@ const LEAK = /REALSURNAME|real\.person@example\.test|0411222333/;
 
 let db;
 let lookups;
+let listReads;
 let searches;
 const saved = {};
 
@@ -35,7 +36,13 @@ beforeEach(() => {
   access._reset();
   lookups = 0;
   searches = [];
-  Object.assign(saved, { lookup: identity.lookup, search: identity.search, available: identity.available, check: laravel.checkEmailPassword });
+  Object.assign(saved, { lookup: identity.lookup, forList: identity.forList, search: identity.search, available: identity.available, check: laravel.checkEmailPassword });
+  listReads = 0;
+  /* A list's read after the code (identity.forList, owner 4 Dec 2026): everyone already read, nobody pending. */
+  identity.forList = async (ids) => {
+    listReads += 1;
+    return { ok: true, byId: new Map(ids.map((id) => [Number(id), { ...REAL }])), pending: new Set() };
+  };
   identity.available = () => true;
   identity.lookup = async (ids) => {
     if (ids.length === 1 && Number(ids[0]) === 1) return { ok: true, byId: new Map([[1, { email: "admin@example.test", lastname: "Admin", unreadable: false }]]) };
@@ -57,6 +64,7 @@ afterEach(() => {
   db.restore();
   access._reset();
   identity.lookup = saved.lookup;
+  identity.forList = saved.forList;
   identity.search = saved.search;
   identity.available = saved.available;
   laravel.checkEmailPassword = saved.check;
@@ -70,7 +78,7 @@ const as = async (id = 1, { code = false } = {}) => {
 
 /* ---------------- admin users ---------------- */
 
-test("admin users: masked copies before AND after the code - a list stays masked, as in myAdmin (owner, 26 Nov 2026) - and the store is never asked", async () => {
+test("admin users: masked copies before the code and the store is never asked; after it, real details through the list's read (owner, 4 Dec 2026)", async () => {
   const masked = await (await as()).get("/api/admins");
   assert.equal(masked.status, 200);
   const row = masked.body.data.rows.find((r) => r.id === 2);
@@ -81,11 +89,14 @@ test("admin users: masked copies before AND after the code - a list stays masked
   assert.equal(lookups, 0);
   assert.doesNotMatch(JSON.stringify(masked.body), LEAK);
 
+  assert.equal(listReads, 0);
+
   const after = await (await as(1, { code: true })).get("/api/admins");
-  assert.equal(after.body.data.rows.find((r) => r.id === 2).email, "ad**@e****.com");
-  assert.equal(after.body.data.identity_revealed, false);
-  assert.equal(lookups, 0, "still never asked");
-  assert.doesNotMatch(JSON.stringify(after.body), LEAK);
+  assert.equal(after.body.data.rows.find((r) => r.id === 2).email, REAL.email);
+  assert.equal(after.body.data.rows.find((r) => r.id === 2).lastname, REAL.lastname);
+  assert.equal(after.body.data.identity_revealed, true);
+  assert.equal(listReads, 1);
+  assert.equal(lookups, 0, "a list never uses the record page's read");
 });
 
 /* ---------------- spaces ---------------- */
@@ -96,7 +107,7 @@ const SPACE = (o = {}) => ({
   has_calendar: 1, host_firstname: "Sarah", host_masked_lastname: "O****", host_masked_email: "sa****@e****.com", host_masked_mobile: "04******75", ...o,
 });
 
-test("spaces: the host is masked before and after the code (a list stays masked, owner 26 Nov 2026); the search itself still runs", async () => {
+test("spaces: the host is masked before the code and real after it (owner, 4 Dec 2026); the search itself runs either way", async () => {
   const savedList = spacesQueries.list;
   let filtersSeen;
   spacesQueries.list = async (filters) => {
@@ -118,13 +129,18 @@ test("spaces: the host is masked before and after the code (a list stays masked,
     assert.equal(masked.body.data.notice, null);
     assert.doesNotMatch(JSON.stringify(masked.body), LEAK);
 
-    /* Owner, 26 Nov 2026: after the code the list is still masked, as in myAdmin - the search runs the same way. */
+    assert.equal(listReads, 0);
+
+    /* Owner, 4 Dec 2026: after the code the list shows the real host too - the search runs the same way. */
     const after = await (await as(1, { code: true })).get("/api/spaces?search=real.person@example.test");
-    assert.equal(after.body.data.rows[0].host_name, "Sarah O****");
-    assert.equal(after.body.data.identity_revealed, false);
+    assert.equal(after.body.data.rows[0].host_name, "Sarah REALSURNAME");
+    assert.equal(after.body.data.rows[0].host_email, REAL.email);
+    assert.equal(after.body.data.rows[0].host_identity, "ok");
+    assert.equal(after.body.data.identity_revealed, true);
     assert.deepEqual(searches, ["real.person@example.test", "real.person@example.test"]);
     assert.deepEqual(filtersSeen.host_ids, [901]);
-    assert.equal(lookups, 0, "still never asked for a list");
+    assert.equal(listReads, 1);
+    assert.equal(lookups, 0, "a list never uses the record page's read");
   } finally {
     spacesQueries.list = savedList;
   }

@@ -68,4 +68,38 @@ const save = async (id, raw, admin) => {
   );
 };
 
-module.exports = { get, save };
+/** Reads the editor or one view of the calendar without loading the guest booking ledger.
+ * @param {number} id - Space primary key.
+ * @param {object} query - Validated view, month or block filters.
+ * @param {object} draft - Optional unsaved changes for a preview.
+ * @returns {Promise<object>} The selected representation or a missing-space response.
+ */
+async function view(id, query, draft) {
+  const s = await space(id);
+  if (!s || s.is_deleted) return fail(404, 'not_found', 'That space does not exist.');
+  const { Calendar } = require('./app/models');
+  const { getLiveBlockedDateKeys, mergeLiveBlocksIntoCalendar } = require('./app/services/spaceUnavailable.service');
+  const { blockPage, weekSummary, monthGrid } = require('./calendar.presentation');
+  const [row, oldDates] = await Promise.all([
+    Calendar.findOne({ where: { space_id: id }, order: [['id', 'DESC']] }),
+    getLiveBlockedDateKeys(id),
+  ]);
+  const merged = row ? mergeLiveBlocksIntoCalendar(row, oldDates) : {};
+  const working_hours = merged.working_hours || { start_time: {}, end_time: {} };
+  const blocks = (merged.special_working_hours || []).map((entry, index) => ({ index, entry, from_old_site: entry?.source === 'dtm_space_unavailable' }));
+  const zone = resolveBookingTimeZoneOffsetMinutes(s, new Date());
+  const today = localDateKey(zone.offsetMinutes);
+  const first_available_date = merged.first_available_date || null;
+  if (query.view === 'edit') return ok('Calendar editor', 'space_calendar_editor', { blocks, working_hours, first_available_date });
+  if (query.view === 'month') {
+    const counts = await require('./calendar.bookings').month(id, query.month, true);
+    return ok('Month', 'space_month', { ...counts.data, grid: monthGrid(query.month, { today, working_hours, blocks, first_available_date }, counts.data.days) });
+  }
+  const block_page = blockPage(blocks, today, query, draft);
+  if (query.view === 'blocks') return ok('Blocked dates', 'calendar_blocks', block_page);
+  return ok('Calendar', 'space_calendar', { has_row: Boolean(row), working_hours, first_available_date, today, zone: zone.timeZone || null,
+    current_month: today.slice(0, 7), weekly: weekSummary(working_hours), block_page,
+    bookable_from: first_available_date && first_available_date > today ? String(first_available_date).slice(0, 10).split('-').reverse().join('/') : 'Now' });
+}
+
+module.exports = { get, save, view };

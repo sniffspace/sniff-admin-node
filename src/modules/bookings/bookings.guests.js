@@ -1,5 +1,6 @@
 // The guest booking list (myAdmin's guest_booking_list, owner 30 Nov 2026): every guest who holds
-// a booking, with how many. Read-only. Names are the masked copies, as on every list.
+// a booking, with how many. Read-only. Names are the masked copies until the access code, and the real surname
+// after it, until the window ends (owner, 4 Dec 2026), read as a list's are (identity.forList).
 //
 // Written for a table of a million bookings: the default view groups the bookings on their own
 // (an index-only pass over user_id), cuts that to one page, and only then joins those few users.
@@ -7,6 +8,8 @@
 const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { prepare } = require("./bookings.queries");
+const { identity } = require("../../services/identity.service");
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 
 const SORTS = Object.freeze({ total_bookings: "total_booking", firstname: "firstname", joined: "created_date" });
 const USER_COLUMNS = "u.id, u.firstname, u.lastname AS masked_lastname, u.accountid, u.state, u.postcode, u.created_date";
@@ -24,10 +27,19 @@ const stamp = (value) => {
   return String(value).slice(0, 19);
 };
 
-const shape = (r) => ({
+/**
+ * One guest as a row: the real surname once read in this access window, the masked copy until then.
+ *
+ * @param {object} r - The user row with its booking count.
+ * @param {object|null} [lookup=null] - identity.forList's answer for the page; null while masked.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {object} The row the screen shows.
+ */
+const shape = (r, lookup = null, revealed = false) => ({
   id: Number(r.id),
   firstname: String(r.firstname || "").trim(),
-  lastname: String(r.masked_lastname || "").trim(),
+  lastname: showsReal(revealed, lookup, r.id) ? String(lookup.byId.get(Number(r.id))?.lastname || "").trim() : String(r.masked_lastname || "").trim(),
+  identity: showsReal(revealed, lookup, r.id) ? (lookup.byId.has(Number(r.id)) ? "ok" : "missing") : isPending(revealed, lookup, r.id) ? "pending" : "masked",
   account_no: r.accountid === null || r.accountid === undefined ? "" : String(r.accountid),
   state: String(r.state || "").trim(),
   postcode: String(r.postcode || "").trim(),
@@ -40,9 +52,11 @@ const shape = (r) => ({
  *
  * @param {{search?: string}} filters - The typed search, already validated.
  * @param {{sort: string, order: string, limit: number, offset: number, page: number, perPage: number}} paging - From parseListQuery.
- * @returns {Promise<{rows: object[], total: number, page: number, perPage: number}>} The page and the number of guests matched.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {Promise<{rows: object[], total: number, page: number, perPage: number, identity_revealed: boolean, identity_pending: number, notice: string|null}>}
+ *   The page and the number of guests matched.
  */
-async function list(filters, paging) {
+async function list(filters, paging, revealed = false) {
   const { deleted_ids: deleted } = await prepare({});
   const replacements = { limit: paging.limit, offset: paging.offset };
   /* b.user_id > 0 keeps the read on the user_id index; deleted bookings leave by primary key. */
@@ -90,7 +104,11 @@ async function list(filters, paging) {
   }
 
   const [[count], rows] = await Promise.all([select(countSql, countReplacements), select(rowsSql, replacements)]);
-  return { rows: rows.map(shape), total: Number(count?.total || 0), page: paging.page, perPage: paging.perPage };
+  const lookup = revealed ? await identity.forList(rows.map((r) => r.id)) : null;
+  return {
+    rows: rows.map((r) => shape(r, lookup, revealed)), total: Number(count?.total || 0), page: paging.page, perPage: paging.perPage,
+    ...listIdentity(revealed, lookup), notice: rows.length ? listIdentityNotice(revealed, lookup) : null,
+  };
 }
 
 module.exports = { list, SORTS };

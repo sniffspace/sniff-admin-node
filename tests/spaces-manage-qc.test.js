@@ -17,7 +17,7 @@ const history = require("../src/modules/spaces/spaces.history");
 const s3 = require("../src/services/s3.service");
 const { toDisplayText } = require("../src/helpers/storedText.helper");
 const fakeDb = require("./_fake-db");
-const { unlock: unlockIdentityAccess } = require("./_identity-access");
+const { unlock: unlockIdentityAccess, access: identityAccessStore } = require("./_identity-access");
 
 const ROLES = [
   { id: 1, name: "Administrator", access_level: "all", access_type: "all" },
@@ -43,6 +43,9 @@ const okAnswer = (data = {}) => ({ status: "1", code: 200, type: "ok", message: 
 
 beforeEach(() => {
   authHelper.resetLockouts();
+  /* The fake database numbers sessions from 1 in every test, so a window left open by an earlier test would belong
+     to this test's session of the same number. */
+  identityAccessStore._reset();
   calls = [];
   for (const [mod, names] of STUBBED)
     for (const name of names) {
@@ -194,9 +197,9 @@ test("reviews: list filters and paging, hide/show with an optional reason (free-
 test("history: the two logs, kinds of change and paging", async () => {
   const admin = await as(1);
   await admin.get("/api/spaces/565/history?source=old_site&page=3");
-  /* The third argument is whether real details may be shown. The history is a list, so it stays masked even though
-     `as()` has entered the access code (owner, 26 Nov 2026: lists stay masked, as in myAdmin). */
-  assert.deepEqual(calls[0].args, [565, { source: "old_site", page: 3, per_page: 25 }, false]);
+  /* The third argument is whether real details may be shown. `as()` has entered the access code, so the history -
+     a list - shows real details too (owner, 4 Dec 2026, replacing the 26 Nov rule that kept lists masked). */
+  assert.deepEqual(calls[0].args, [565, { source: "old_site", page: 3, per_page: 25 }, true]);
   await admin.get("/api/spaces/565/history?action=deactivate");
   assert.equal(calls[1].args[1].action, "DEACTIVATE", "the kind is matched whatever its case");
   for (const [qs, message] of [
@@ -207,6 +210,9 @@ test("history: the two logs, kinds of change and paging", async () => {
     assert.equal(res.status, 400);
     assert.equal(res.body.message, message);
   }
+  const masked = await as(1, { withAccessCode: false });
+  await masked.get("/api/spaces/565/history");
+  assert.equal(calls.at(-1).args[2], false, "without the code the history stays masked");
 });
 
 test("history shows what changed field by field, in plain words, without noise columns", () => {

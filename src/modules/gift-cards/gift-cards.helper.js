@@ -1,3 +1,4 @@
+const { paginationView } = require('../../helpers/pagination.helper');
 const crypto = require('node:crypto');
 const { Op } = require('sequelize');
 const { GiftCard, GiftHistory, ActivityLog, tx } = require('../../models');
@@ -86,7 +87,9 @@ async function list(q, paging, revealed = false) {
   const sort = sortable[paging.sort] || sortable.id;
   const order = [[sort, paging.order.toUpperCase()], ...(paging.sort === 'id' ? [] : [['id', paging.order.toUpperCase()]])];
   const result = await GiftCard.findAndCountAll({ where, limit: paging.limit, offset: paging.offset, order, bind: { today } });
-  return { rows: result.rows.map((row) => shape(row, revealed)), total: result.count, page: paging.page, perPage: paging.perPage };
+  /* After the access code the list shows the codes, names and emails in full too (owner, 4 Dec 2026): they are on the
+     card's own row, so nothing is read from the sign-in service and nothing is pending. */
+  return { rows: result.rows.map((row) => shape(row, revealed)), total: result.count, page: paging.page, perPage: paging.perPage, identity_revealed: Boolean(revealed), identity_pending: 0 };
 }
 
 async function one(id, historyPaging = { page: 1, perPage: 25 }, revealed = false) {
@@ -116,6 +119,7 @@ async function one(id, historyPaging = { page: 1, perPage: 25 }, revealed = fals
   data.history_total = history.count;
   data.history_page = page;
   data.history_per_page = perPage;
+  data.history_pagination = paginationView({ page, per_page: perPage, total: history.count, rowCount: data.history.length });
   data.history_mismatch_cents = cents(plain(card).used_balance) - historyUsedCents;
   data.booking_count = Number(bookings.n || 0);
   data.can_delete = canDelete(plain(card), { history: history.count, bookings: data.booking_count, adminIssued: true });

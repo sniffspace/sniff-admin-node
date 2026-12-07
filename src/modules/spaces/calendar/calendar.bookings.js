@@ -4,6 +4,7 @@
 // bookings pages as fast as one with ten. "Upcoming" means from the SPACE'S own today.
 const { sequelize } = require("../../../bootstrap/database");
 const { identity } = require("../../../services/identity.service");
+const { showsReal, listIdentity, listIdentityNotice } = require("../../../helpers/list-identity.helper");
 const { resolveBookingTimeZoneOffsetMinutes, localDateKey } = require("./app/services/spaceTimezone.service");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
@@ -68,10 +69,13 @@ const list = async (spaceId, q, revealed = false) => {
     "SELECT SUM(b.booking_date >= :today) AS upcoming, SUM(b.booking_date < :today) AS past FROM dtm_booking b WHERE b.space_id = :spaceId",
     { replacements: { spaceId, today } },
   );
-  const lookup = revealed ? await identity.lookup(rows.map((r) => r.user_id).filter(Boolean)) : null;
+  /* After the access code the guests' surnames are read as a list's are (identity.forList, owner 4 Dec 2026); one
+     still being read keeps the masked copy for that moment. */
+  const lookup = revealed ? await identity.forList(rows.map((r) => r.user_id).filter(Boolean)) : null;
   return ok("Bookings", "space_bookings", {
     rows: rows.map((r) => {
-      const real = revealed && lookup && lookup.ok ? lookup.byId.get(Number(r.user_id)) : null;
+      const shown = showsReal(revealed, lookup, r.user_id);
+      const real = shown ? lookup.byId.get(Number(r.user_id)) : null;
       return {
         id: Number(r.id),
         booking_id: r.booking_id,
@@ -80,24 +84,26 @@ const list = async (spaceId, q, revealed = false) => {
         checkout_time: r.checkout_time || "",
         status: String(r.booking_status),
         status_label: STATUS_LABEL[String(r.booking_status)] || `Status ${r.booking_status}`,
-        guest: r.user_id ? { id: Number(r.user_id), name: [r.guest_firstname, revealed ? real && real.lastname : r.guest_masked_lastname].filter(Boolean).join(" ") || `Customer ${r.user_id}` } : null,
+        guest: r.user_id ? { id: Number(r.user_id), name: [r.guest_firstname, shown ? real && real.lastname : r.guest_masked_lastname].filter(Boolean).join(" ") || `Customer ${r.user_id}` } : null,
       };
     }),
     total: Number(n),
     page: q.page,
     per_page: q.per_page,
     total_pages: Math.max(1, Math.ceil(Number(n) / q.per_page)),
-    sides: { upcoming: Number(sides.upcoming || 0), past: Number(sides.past || 0) },
+    sides: { upcoming: Number(sides.upcoming || 0), past: Number(sides.past || 0), all: Number(sides.upcoming || 0) + Number(sides.past || 0) },
     today,
-    identity_revealed: revealed,
-    notice: revealed && lookup && !lookup.ok ? "Guests' surnames could not be loaded from the sign-in service right now." : null,
+    ...listIdentity(revealed, lookup),
+    notice: rows.length ? listIdentityNotice(revealed, lookup) : null,
   });
 };
 
 /** Bookings per day for one month (the month view): one grouped read on the (space_id, booking_date) index. */
-const month = async (spaceId, monthKey) => {
+const month = async (spaceId, monthKey, verifiedSpace = false) => {
+  if (!verifiedSpace) {
   const [[s]] = await sequelize.query("SELECT id, is_deleted FROM dtm_spaces WHERE id = :id", { replacements: { id: spaceId } });
   if (!s || s.is_deleted) return fail(404, "not_found", "That space does not exist.");
+  }
   const [y, m] = monthKey.split("-").map(Number);
   const from = `${monthKey}-01`;
   const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;

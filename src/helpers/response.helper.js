@@ -9,12 +9,31 @@ const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
 
 const validStatus = (code) => Number.isInteger(code) && code >= 200 && code <= 599;
 
+const { paginationView } = require('./pagination.helper');
+
+/** Attaches navigation to offset lists while preserving message cursors and uncounted histories.
+ *
+ * @param {object} data - The result returned by the module.
+ * @returns {object} The API payload with navigation when applicable.
+ */
+function withPagination(data) {
+  if (!Array.isArray(data?.rows) || !Number.isSafeInteger(data.page) || data.page < 1 ||
+      !Number.isSafeInteger(data.per_page) || data.per_page < 1 || 'next_before_id' in data) return data;
+  if (data.pagination && data.reads_by === "scan") return data;
+  if (data.total === null && typeof data.has_more === 'boolean') {
+    return { ...data, previous_page: data.page > 1 ? data.page - 1 : null, next_page: data.has_more ? data.page + 1 : null };
+  }
+  if (!Number.isSafeInteger(data.total) || data.total < 0) return data;
+  const pagination = paginationView({ ...data, rowCount: data.rows.length });
+  return { ...data, total_pages: pagination.total_pages, range: { from: pagination.from, to: pagination.to }, pagination };
+}
+
 exports.success = (res, message, type = SUCCESS_TYPE, data = null, code = 200) =>
   res.status(validStatus(code) ? code : 200).json({
     success: "1",
     message,
     type: type || SUCCESS_TYPE,
-    data: data ?? "",
+    data: withPagination(data) ?? "",
   });
 
 // A server-driven list: rows plus the paging facts the table needs. Any extra

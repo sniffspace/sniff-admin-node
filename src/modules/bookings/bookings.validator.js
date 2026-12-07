@@ -34,7 +34,7 @@ const list = listQuerySchema(Object.keys(SORTS))
     payment: many("Paid by", PAYMENTS),
     total_min: amount("Minimum price"),
     total_max: amount("Maximum price"),
-    discount: oneOf("Discount", ["any", "none", "coupon", "gift"]),
+    discount: oneOf("Discount", ["any", "none", "coupon", "gift", "gift_check"]),
     wallet: oneOf("Wallet", ["0", "1"]),
     link: oneOf("Invited friends", ["invited_friends", "friend", "none"]),
     review: oneOf("Reviews", ["guest_given", "guest_missing", "host_given", "host_missing"]),
@@ -148,12 +148,14 @@ const calendarScope = {
 };
 const calendarMonth = Joi.object({
   ...calendarScope,
+  date_from: day("Visit from"), date_to: day("Visit to"),
   month: Joi.string()
     .trim()
+    .allow("current")
     .pattern(/^(19|20)\d\d-(0[1-9]|1[0-2])$/)
     .required()
     .messages({ "string.pattern.base": "Month must look like 2026-11.", "any.required": "Choose a month.", "string.empty": "Choose a month." }),
-});
+}).custom((v, h) => v.date_from && v.date_to && v.date_from > v.date_to ? h.message("Visit from must be on or before Visit to.") : v);
 const calendarDay = Joi.object({ ...calendarScope, date: day("Day").required().messages({ "any.required": "Choose a day." }) });
 
 const historyQuery = Joi.object({ scope: Joi.string().valid("legacy", "sections", "activity", "status", "reschedule"), details: Joi.number().valid(1), cursor: Joi.string().max(700).pattern(/^[A-Za-z0-9_-]+$/) });

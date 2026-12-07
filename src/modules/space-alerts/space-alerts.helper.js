@@ -2,6 +2,7 @@ const { sequelize } = require('../../bootstrap/database');
 const { withNamedLock } = require('../../helpers/lock.helper');
 const { siteNow } = require('../../helpers/clock.helper');
 const { identity } = require('../../services/identity.service');
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require('../../helpers/list-identity.helper');
 const log = require('../../helpers/log.helper');
 const { insertIdOf } = require('../finance/finance.helper');
 
@@ -50,8 +51,12 @@ async function list(q, paging, revealed = false) {
   const order = paging.order === 'asc' ? 'ASC' : 'DESC';
   const sort = sorts[paging.sort] || sorts.id;
   const rows = await select(`SELECT a.*, u.firstname, u.lastname, u.email ${from} WHERE ${condition} ORDER BY ${sort} ${order}, a.id ${order} LIMIT :limit OFFSET :offset`, { ...replacements, limit: paging.limit, offset: paging.offset });
-  const lookup = await lookupFor(rows, revealed);
-  return { rows: rows.map((r) => shape(r, lookup, revealed)), total: Number(count.total), page: paging.page, perPage: paging.perPage, notice };
+  /* After the access code the owners show real details too (owner, 4 Dec 2026), read as a list's are: one still
+     being read - or every one, when the sign-in service cannot be read - keeps the masked copies for that moment. */
+  const lookup = revealed ? await identity.forList(rows.map((r) => r.user_id)) : null;
+  const row = (r) => (showsReal(revealed, lookup, r.user_id) ? shape(r, lookup, true) : { ...shape(r, null, false), identity: isPending(revealed, lookup, r.user_id) ? 'pending' : 'masked' });
+  return { rows: rows.map(row), total: Number(count.total), page: paging.page, perPage: paging.perPage, ...listIdentity(revealed, lookup),
+    notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(' ') || null };
 }
 async function one(id, revealed = false) {
   const [row] = await select('SELECT a.*, u.firstname, u.lastname, u.email FROM dtm_space_alert a LEFT JOIN dtm_user u ON u.id = a.user_id WHERE a.id = :id LIMIT 1', { id });

@@ -73,16 +73,21 @@ const send = async (recipient, to, subject, html) => {
   }
 };
 
+const EVERYONE = Object.freeze(["guest", "host", "admin list", "inviter"]);
+
 /**
  * The messages for one admin cancellation (every booking it cancelled).
- * @param {{targets: object[], side: "guest"|"host", message: string, admin: {name: string}}} input
- *   targets: the cancelled bookings, the one the admin opened first.
+ * @param {{targets: object[], side: "guest"|"host", message: string, admin: {name: string}, recipients?: string[]}} input
+ *   targets: the cancelled bookings, the one the admin opened first; each may carry `credit_cents`,
+ *   what was really credited to that guest's SniffBank, which the guest's email then states.
+ *   recipients: who is written to - any of "guest", "host", "admin list", "inviter" (all by default).
  * @returns {Promise<object[]>} one outcome per booking and recipient
  */
-const sendCancellationEmails = async ({ targets, side, message, admin }) => {
+const sendCancellationEmails = async ({ targets, side, message, admin, recipients = EVERYONE }) => {
+  const wants = (who) => recipients.includes(who);
   const people = [...new Set(targets.flatMap((t) => [t.booking.user_id, t.booking.space_owner_id]).map(Number).filter(Boolean))];
   const primary = targets[0] && targets[0].booking;
-  const inviterId = primary && rules.getValidBookingRefId(primary) ? Number(primary.parent_user_id || 0) : 0;
+  const inviterId = wants("inviter") && primary && rules.getValidBookingRefId(primary) ? Number(primary.parent_user_id || 0) : 0;
   let lookup = { ok: false };
   try {
     lookup = await identity.lookup(inviterId ? [...people, inviterId] : people, { exact: true });
@@ -94,7 +99,7 @@ const sendCancellationEmails = async ({ targets, side, message, admin }) => {
   const homeUrl = getSiteUrl();
   const logoUrl = getLogoUrl();
   const supportUrl = getSupportUrl();
-  const admins = await adminList();
+  const admins = wants("admin list") ? await adminList() : [];
   const outcomes = [];
 
   for (const t of targets) {
@@ -103,7 +108,9 @@ const sendCancellationEmails = async ({ targets, side, message, admin }) => {
     const guestEmail = (real(b.user_id) && real(b.user_id).email) || "";
     const hostEmail = (real(b.space_owner_id) && real(b.space_owner_id).email) || "";
 
-    /* Rendered as the app renders a cancellation with nothing credited: no credit card. */
+    /* The credit card appears only when a credit really went onto the guest's SniffBank - the
+       sentence "We've issued a credit" must never be read by a guest who received none. */
+    const credit = Math.max(0, Number(t.credit_cents || 0)) / 100;
     const guestHtml = renderBookingEmail({
       templatePath: GUEST_TEMPLATE,
       replacements: {
@@ -112,15 +119,15 @@ const sendCancellationEmails = async ({ targets, side, message, admin }) => {
         "[BOOKINGNUMBER]": b.booking_id,
         "[ADDRESS]": b.space_address || b.space_name || "",
         "[BOOKINGDATETIME]": rules.buildBookingDateTimeLabel(b.booking_date, b.checkin_time, b.checkout_time),
-        "[AMOUNT]": money(0),
+        "[AMOUNT]": money(credit),
         "[SUBTOTAL]": money(b.sub_total),
         "[SERVICEFEE]": money(b.service_fee),
-        "[TOTAL]": money(0),
+        "[TOTAL]": money(credit),
         "[SUPPORTURL]": supportUrl,
       },
       siteUrl: homeUrl,
       logoBaseUrl: logoUrl,
-      meta: { refundAmount: 0 },
+      meta: { refundAmount: credit },
     });
     const hostHtml = renderBookingEmail({
       templatePath: HOST_TEMPLATE,
@@ -152,9 +159,9 @@ const sendCancellationEmails = async ({ targets, side, message, admin }) => {
 
     const guestMail = withMessage(guestHtml, message);
     const hostMail = withMessage(hostHtml, message);
-    outcomes.push({ booking_id: b.booking_id, ...(await send("guest", guestEmail, `Cancel Booking #${b.booking_id}`, guestMail.html)), message_placed: guestMail.placed });
-    outcomes.push({ booking_id: b.booking_id, ...(await send("host", hostEmail, `Cancel Booking #${b.booking_id}`, hostMail.html)), message_placed: hostMail.placed });
-    outcomes.push({ booking_id: b.booking_id, ...(await send("admin list", admins, `Booking #${b.booking_id} has been cancelled `, adminHtml)) });
+    if (wants("guest")) outcomes.push({ booking_id: b.booking_id, ...(await send("guest", guestEmail, `Cancel Booking #${b.booking_id}`, guestMail.html)), message_placed: guestMail.placed });
+    if (wants("host")) outcomes.push({ booking_id: b.booking_id, ...(await send("host", hostEmail, `Cancel Booking #${b.booking_id}`, hostMail.html)), message_placed: hostMail.placed });
+    if (wants("admin list")) outcomes.push({ booking_id: b.booking_id, ...(await send("admin list", admins, `Booking #${b.booking_id} has been cancelled `, adminHtml)) });
   }
 
   /* A friend's booking cancelled on its own: the app tells the friend who invited them (BUG-626). */

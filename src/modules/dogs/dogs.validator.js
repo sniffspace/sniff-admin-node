@@ -1,7 +1,7 @@
 const Joi = require('joi');
 const { listQuerySchema } = require('../../helpers/pagination.helper');
 const { day } = require('../dashboard/dashboard.validator');
-const { SORTS } = require('./dogs.queries');
+const { SORTS, STATES } = require('./dogs.queries');
 const { hasAstral } = require('../spaces/spaces.edit.validator');
 
 /* BUG-2827 - the app's own storability rule for a dog: dtm_dogs.name is a latin1 column, so a
@@ -20,11 +20,15 @@ const STORABLE_MESSAGES = { 'any.emojiNotSupported': EMOJI, 'any.characterNotSup
 const gender = Joi.string().trim().lowercase().valid('male', 'female').messages({ 'any.only': 'Choose male or female.' });
 
 const id = Joi.number().integer().min(1).max(2147483647).messages({ 'number.base': 'Enter a valid ID.', 'number.min': 'Enter a valid ID.' });
+// The new system's words (sniff-node validator.js): "Maximum N characters allowed for <field>", "<Field> cannot contain the < or > characters".
 const freeText = (label, max) => Joi.string().trim().max(max).pattern(/^[^<>]*$/).custom(storableText).allow('', null)
-  .messages({ 'string.max': `${label} can be up to ${max} characters.`, 'string.pattern.base': `${label} cannot contain < or >.`, ...STORABLE_MESSAGES });
+  .messages({ 'string.max': `Maximum ${max} characters allowed for ${label.toLowerCase()}`, 'string.pattern.base': `${label} cannot contain the < or > characters`, ...STORABLE_MESSAGES });
+const WEIGHT_MESSAGES = { 'number.base': 'Please enter a valid weight.', 'number.integer': 'Weight must be entered in whole kilograms.', 'number.min': 'Weight cannot be negative.' };
+const SIZE_MESSAGES = { 'any.required': 'Please select the size of your dog.', 'number.base': 'Please select the size of your dog.', 'number.min': 'Please select the size of your dog.', 'number.max': 'Please select the size of your dog.' };
 const traits = Joi.array().items(freeText('Each item', 100)).max(30).messages({ 'array.max': 'Choose up to 30 items.' });
 const list = listQuerySchema(Object.keys(SORTS)).keys({
   owner_id: id,
+  state: Joi.string().valid(...STATES).messages({ 'any.only': 'Choose a valid status.' }),
   gender,
   size: Joi.number().integer().min(1).max(5).messages({ 'number.min': 'Size must be from 1 to 5.', 'number.max': 'Size must be from 1 to 5.' }),
   breed: Joi.string().trim().min(1).max(50).pattern(/^[^<>]*$/).messages({ 'string.max': 'Breed can be up to 50 characters.', 'string.pattern.base': 'Breed cannot contain < or >.' }),
@@ -39,26 +43,33 @@ const list = listQuerySchema(Object.keys(SORTS)).keys({
   return v;
 });
 const edit = Joi.object({
-  name: Joi.string().trim().max(200).pattern(/^[^<>]*$/).custom(storableName).required().messages({ 'string.max': 'Dog name can be up to 200 characters.', 'string.pattern.base': 'Dog name cannot contain < or >.', 'string.empty': 'Please enter the dog name.', 'any.required': 'Please enter the dog name.', ...STORABLE_MESSAGES }),
+  name: Joi.string().trim().max(200).pattern(/^[^<>]*$/).custom(storableName).required().messages({ 'string.max': 'Maximum 200 characters allowed for dog name', 'string.pattern.base': 'Dog name cannot contain the < or > characters', 'string.empty': 'Please enter the dog name.', 'any.required': 'Please enter the dog name.', ...STORABLE_MESSAGES }),
   breed: freeText('Breed', 50),
   description: freeText('Description', 5000),
   birthdate: day('Birthdate').allow(null, ''), vaccinationdate: day('Vaccination due date').allow(null, ''),
   gender: gender.allow(null, ''),
   size: Joi.number().integer().min(1).max(5).allow(null),
-  weight: Joi.number().integer().min(0).max(2147483647).allow(null),
+  weight: Joi.number().integer().min(0).max(2147483647).allow(null).messages({ ...WEIGHT_MESSAGES, 'number.max': 'Please enter a valid weight.' }),
   desexed: Joi.boolean().strict(), socialisation: Joi.number().integer().valid(0, 1).allow(null),
   energylevel: freeText('Energy level', 20), training_level: freeText('Training level', 20),
   behaviourtraits: traits, favouriteactivities: traits,
+  // Status and suspension on the edit form (owner, 3 Dec 2026), as in myAdmin's dog edit.
+  active: Joi.boolean().strict().messages({ 'boolean.base': 'Choose active or inactive.' }),
+  suspended: Joi.boolean().strict().messages({ 'boolean.base': 'Choose suspended or not suspended.' }),
 }).min(1);
 const create = Joi.object({
-  owner_id: id.required(), name: Joi.string().trim().min(1).max(15).custom(storableName).required().messages({ 'string.empty': 'Please enter the dog name.', 'any.required': 'Please enter the dog name.', 'string.max': 'Dog name can be up to 15 characters.', ...STORABLE_MESSAGES }),
-  birthdate: day('Birthdate').required(), gender: gender.required().messages({ 'any.only': 'Choose male or female.', 'any.required': 'Choose male or female.' }),
-  vaccinationdate: day('Vaccination due date').required(), size: Joi.number().integer().min(1).max(5).required(),
+  owner_id: id.required().messages({ 'any.required': 'Select the dog owner.' }),
+  name: Joi.string().trim().min(1).max(15).pattern(/^[^<>]*$/).custom(storableName).required().messages({ 'string.empty': 'Please enter the dog name.', 'any.required': 'Please enter the dog name.', 'string.max': 'Maximum 15 characters allowed for dog name', 'string.pattern.base': 'Dog name cannot contain the < or > characters', ...STORABLE_MESSAGES }),
+  birthdate: day('Birthdate').required().messages({ 'any.required': "Please select the dog's birthdate.", 'string.empty': "Please select the dog's birthdate." }),
+  gender: gender.required().messages({ 'any.only': 'Please select male or female.', 'any.required': "Please select the dog's gender.", 'string.empty': "Please select the dog's gender." }),
+  vaccinationdate: day('Vaccination due date').required().messages({ 'any.required': 'Please select the vaccination due date.', 'string.empty': 'Please select the vaccination due date.' }),
+  size: Joi.number().integer().min(1).max(5).required().messages(SIZE_MESSAGES),
   breed: freeText('Breed', 22), description: freeText('Description', 2000),
-  weight: Joi.number().integer().min(0).max(200).allow(null), desexed: Joi.boolean().strict(), socialisation: Joi.number().integer().valid(0, 1).allow(null),
+  weight: Joi.number().integer().min(0).max(200).allow(null).messages({ ...WEIGHT_MESSAGES, 'number.max': 'Weight cannot exceed 200 kg.' }),
+  desexed: Joi.boolean().strict(), socialisation: Joi.number().integer().valid(0, 1).allow(null),
   energylevel: freeText('Energy level', 20), training_level: freeText('Training level', 20),
   behaviourtraits: traits, favouriteactivities: traits,
 });
-module.exports = { list, idParam: Joi.object({ id: id.required() }), edit, create,
+module.exports = { list, history: Joi.object({ page: Joi.number().integer().min(1).max(1000000).default(1), per_page: Joi.number().integer().valid(10, 25, 50, 100).default(25) }), idParam: Joi.object({ id: id.required() }), edit, create,
   remove: Joi.object({ confirm: Joi.string().valid('DELETE').required().messages({ 'any.only': 'Type DELETE to confirm.', 'any.required': 'Type DELETE to confirm.' }) }),
   status: Joi.object({ active: Joi.boolean().strict().required().messages({ 'boolean.base': 'Choose active or inactive.', 'any.required': 'Choose active or inactive.' }) }) };

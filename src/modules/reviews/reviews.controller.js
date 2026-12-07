@@ -9,24 +9,17 @@ const { SORTS } = require("./reviews.queries");
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
 const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
+/** True while this signed-in session may see real details (its access code window is open). */
+const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
 // GET /
 const list = async (req, res) => {
   const paging = parseListQuery(req.validQuery, { sortable: Object.keys(SORTS), defaultSort: "created", defaultOrder: "desc" });
-  const result = await helper.list(req.validQuery, paging);
-  return res.status(200).json({
-    success: "1",
-    message: "Reviews",
-    type: "review_list",
-    data: {
-      rows: result.rows,
-      total: result.total,
-      page: result.page,
-      per_page: result.perPage,
-      total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
-      summary: result.summary,
-      notice: result.notice,
-    },
+  const result = await helper.list(req.validQuery, paging, revealed(req));
+  return response.list(res, "Reviews", "review_list", {
+    rows: result.rows, total: result.total, page: result.page, perPage: result.perPage,
+    summary: result.summary,
+    identity_revealed: result.identity_revealed, identity_pending: result.identity_pending, notice: result.notice,
   });
 };
 

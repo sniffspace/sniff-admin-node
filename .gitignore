@@ -14,6 +14,7 @@ node_modules/
 
 # runtime output
 logs/
+!/src/modules/logs/
 tmp/
 *.log
 coverage/

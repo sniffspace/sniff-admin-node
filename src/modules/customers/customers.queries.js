@@ -61,12 +61,14 @@ const buildWhere = (f) => {
   where.push(who.sql);
   Object.assign(replacements, who.replacements);
 
+  /* No status chosen lists every account, deleted ones included (owner, 3 Dec 2026): the screen
+     highlights deleted and deactivated rows instead of hiding them. A chosen status still splits
+     that set exactly, so a deleted account is only ever "Deleted", whatever its switch says. */
   if (f.status === "deleted") where.push("u.is_deleted = '1'");
-  else {
+  else if (f.status === "active" || f.status === "deactivated") {
     /* Only an explicit '1' is deleted: a few real rows hold an empty value, and they are live accounts. */
     where.push(notDeletedSql("u"));
-    if (f.status === "active") where.push("u.active = '1'");
-    if (f.status === "deactivated") where.push("u.active = '0'");
+    where.push(f.status === "active" ? "u.active = '1'" : "u.active = '0'");
   }
   if (f.verified === "1") where.push("(u.mobileverification = '1' AND u.emailverification = '1' AND u.idverification = '1' AND u.isgreenidverified = '1')");
   if (f.verified === "0") where.push("(u.mobileverification = '0' OR u.emailverification = '0' OR u.idverification = '0' OR u.isgreenidverified = '0')");

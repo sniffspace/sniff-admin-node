@@ -7,6 +7,7 @@ const { wallText } = require("../../helpers/db-date.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { queries, STATUS_SQL } = require("./spaces.queries");
 const { identity } = require("../../services/identity.service");
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 const log = require("../../helpers/log.helper");
 const { positiveInt } = require("../../config/env");
 const { addDays, STATES } = require("../dashboard/dashboard.helper");
@@ -49,17 +50,9 @@ const dogSizes = (value) =>
     .map((x) => DOG_SIZES[x.trim()])
     .filter(Boolean);
 
-const parseJson = (value, fallback) => {
-  if (value === null || value === undefined || value === "") return fallback;
-  if (typeof value === "object") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-};
-const idList = (value) => (Array.isArray(value) ? value : parseJson(value, [])).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
-const urls = (value) => (Array.isArray(value) ? value : parseJson(value, [])).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u));
+const { storedJson, storedList, idList } = require('./spaces.stored');
+const urls = value => storedList(value).filter(url => typeof url === 'string' && /^https?:\/\//i.test(url));
+const timesOf = value => Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
 const money = (v) => (v === null || v === undefined || v === "" ? null : Math.round(Number(v) * 100));
 
 /* CHANGE-2820 - the host's real surname / email / mobile only after the access code; the main table's masked copies otherwise. */
@@ -134,11 +127,28 @@ const toFilters = async (q, revealed = true) => {
   return { filters, notice };
 };
 
+/**
+ * One page of spaces. After the access code the hosts show real details too, until the window ends (owner,
+ * 4 Dec 2026), read as a list's are (identity.forList): a host still being read - or every host, when the sign-in
+ * service cannot be read - keeps the masked copies for that moment.
+ *
+ * @param {object} q - The validated query.
+ * @param {object} paging - parseListQuery's paging.
+ * @param {boolean} [revealed=false] - The session has entered its access code.
+ * @returns {Promise<object>} The rows, paging, identity_revealed / identity_pending and any notice.
+ */
 const list = async (q, paging, revealed = false) => {
   const { filters, notice } = await toFilters(q, revealed);
   const { rows, total } = await queries.list(filters, paging);
-  const lookup = revealed ? await identity.lookup(rows.map((r) => r.userid).filter(Boolean)) : null;
-  return { rows: rows.map((r) => shapeRow(r, lookup, revealed)), total, page: paging.page, perPage: paging.perPage, identity_revealed: revealed, notice };
+  const lookup = revealed ? await identity.forList(rows.map((r) => r.userid).filter(Boolean)) : null;
+  const row = (r) => {
+    const shaped = shapeRow(r, lookup, showsReal(revealed, lookup, r.userid));
+    return isPending(revealed, lookup, r.userid) ? { ...shaped, host_identity: "pending" } : shaped;
+  };
+  return {
+    rows: rows.map(row), total, page: paging.page, perPage: paging.perPage, ...listIdentity(revealed, lookup),
+    notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(" ") || null,
+  };
 };
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -152,12 +162,12 @@ const getOne = async (id, revealed = false) => {
   const real = revealed && idLookup && idLookup.ok ? idLookup.byId.get(Number(s.userid)) : null;
 
   const cal = calendarRows[0] || null;
-  const hours = cal ? parseJson(cal.working_hours, {}) : {};
+  const hours = cal ? storedJson(cal.working_hours, {}) : {};
   const weekly = DAYS.map((day) => {
     const open = String(s[day.toLowerCase()]) === "1";
-    const starts = (hours.start_time && hours.start_time[day]) || [];
-    const ends = (hours.end_time && hours.end_time[day]) || [];
-    return { day, open, times: open ? starts.map((from, i) => ({ from, to: ends[i] || "" })) : [] };
+    const starts = timesOf(hours.start_time?.[day]);
+    const ends = timesOf(hours.end_time?.[day]);
+    return { day, open, times: open ? starts.flatMap((from, i) => typeof from === "string" && from ? [{ from, to: typeof ends[i] === "string" ? ends[i] : "" }] : []) : [] };
   });
   const byStatus = Object.fromEntries(bookingRows.map((r) => [String(r.status), Number(r.n)]));
   const photos = urls(s.photourls_aws).length ? urls(s.photourls_aws) : urls(s.photourls);
@@ -200,7 +210,7 @@ const getOne = async (id, revealed = false) => {
       has_row: Boolean(cal),
       weekly,
       first_available_date: cal && cal.first_available_date ? String(cal.first_available_date).slice(0, 10) : null,
-      special_dates: cal ? parseJson(cal.special_working_hours, []) : [],
+      special_dates: cal ? storedList(cal.special_working_hours) : [],
     },
     bookings: { upcoming: byStatus["1"] || 0, cancelled: byStatus["3"] || 0, completed: byStatus["4"] || 0, other: Object.entries(byStatus).filter(([k]) => !["1", "3", "4"].includes(k)).reduce((n, [, v]) => n + v, 0) },
     identity_revealed: revealed,

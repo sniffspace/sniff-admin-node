@@ -9,14 +9,16 @@ const dogStatus = require('./dogs.status');
 const manage = require('./dogs.manage');
 const exporter = require('./dogs.export');
 const { OPTIONS } = require('./dogs.options');
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+/* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
+   replaces the 26 Nov rule that kept them masked). An export stays masked: a downloaded file cannot expire. */
+const EXPORT_MASKED = false;
+/** True while this signed-in session may see real details (its access code window is open). */
+const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
 // GET /
 const list = async (req, res) => {
   const paging = parseListQuery(req.validQuery, { sortable: Object.keys(SORTS), defaultSort: 'id', defaultOrder: 'desc' });
-  const data = await helper.list(req.validQuery, paging, LIST_MASKED);
+  const data = await helper.list(req.validQuery, paging, revealed(req));
   return response.success(res, 'Dogs', 'dog_list', data);
 };
 
@@ -25,7 +27,7 @@ const options = (_req, res) => response.success(res, 'Dog fields', 'dog_options'
 
 // GET /export.csv
 const exportCsv = async (req, res) => {
-  const prepared = await exporter.prepare(req.validQuery, LIST_MASKED);
+  const prepared = await exporter.prepare(req.validQuery, EXPORT_MASKED);
   if (prepared.status !== '1') return response.error(res, prepared.message, prepared.code, prepared.type, prepared.data);
   let closed = false;
   res.on('close', () => { closed = true; });
@@ -66,7 +68,14 @@ const remove = async (req, res) => {
   return r.status === '1' ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data);
 };
 
-module.exports = {
+const history = async (req, res) => {
+  const q = req.validQuery;
+  const data = await require('./dogs.history').history(req.validParams.id, q, revealed(req));
+  return data ? response.success(res, 'Dog activity', 'dog_history', data)
+    : response.error(res, 'That dog could not be found.', 404, 'not_found');
+};
+
+module.exports = { history,
   list,
   options,
   exportCsv,

@@ -61,7 +61,21 @@ const month = Joi.object({
   month: Joi.string().pattern(/^(19|20)\d\d-(0[1-9]|1[0-2])$/).required().messages({ "string.pattern.base": "Month must look like 2026-11.", "any.required": "Choose a month." }),
 });
 
+const blockQuery = Joi.object({
+  page: Joi.number().integer().min(1).max(100000).default(1),
+  per_page: Joi.number().integer().valid(...require('../../helpers/pagination.helper').PER_PAGE_OPTIONS).default(10),
+  when: Joi.string().valid('upcoming', 'past', 'all').default('upcoming'),
+  kind: Joi.string().valid('all', 'closed', 'hours', 'repeat', 'old_site').default('all'),
+  from: day('From'), to: day('To'),
+}).custom((v, h) => v.from && v.to && v.to < v.from ? h.message('The end date must be on or after the start date.') : v);
+const blockDraft = Joi.object({
+  added: require('./calendar/app/middlewares/calendar.validator').saveCalendarSchema.extract('special_working_hours').required(),
+  removed_indexes: Joi.array().items(Joi.number().integer().min(0)).unique().max(1000).required(),
+});
+
 module.exports = {
+  blockQuery, blockDraft,
+  calendarView: Joi.object({ view: Joi.string().valid('summary', 'edit') }),
   postcodeQuery,
   ownerParam,
   month,

@@ -28,11 +28,9 @@ const slowSafe = (handler, hint) => async (req, res) => {
   }
 };
 const listAnswer = (res, message, type, result, paging, extra = {}) =>
-  res.status(200).json({
-    success: "1",
-    message,
-    type,
-    data: { rows: result.rows, total: result.total, page: paging.page, per_page: paging.perPage, total_pages: Math.max(1, Math.ceil(result.total / paging.perPage)), notice: result.notice || null, identity_revealed: result.identity_revealed, ...extra },
+  response.list(res, message, type, {
+    rows: result.rows, total: result.total, page: paging.page, perPage: paging.perPage,
+    notice: result.notice || null, identity_revealed: result.identity_revealed, ...extra,
   });
 const sendCsv = (res, r) => {
   if (r.status !== "1") return answer(res, r);

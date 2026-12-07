@@ -9,6 +9,7 @@ const router = express.Router();
 
 router.get("/", (req, res) => response.success(res, "SniffSpace admin API", "ok", { name: "sniff-admin-node" }));
 
+router.use("/time-conversions", require("../modules/time-conversions/time-conversions.routes"));
 router.use("/auth", require("../modules/auth/auth.routes"));
 
 const access = require("../modules/access/access.routes");
@@ -34,6 +35,8 @@ router.use("/coupons", require("../modules/coupons/coupons.routes"));
 router.use("/space-alerts", require("../modules/space-alerts/space-alerts.routes"));
 router.use("/media", require("../modules/media/media.routes"));
 router.use("/chat", require("../modules/chat/chat.routes"));
+/* Live's own site log (dtm_log), read-only: the table is never changed, so the screen reads it only through its three indexes. */
+router.use("/logs", require("../modules/logs/logs.routes"));
 const bookings = require("../modules/bookings/bookings.routes");
 router.use("/bookings", bookings);
 const finance = require("../modules/finance/finance.routes");

@@ -13,9 +13,9 @@ const bookingHistory = require("./bookings.history");
 const calendar = require("./bookings.calendar");
 const guestList = require("./bookings.guests");
 const { SORTS } = require("./bookings.queries");
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+/* Owner, 4 Dec 2026: after the access code the list and the calendar show real details too, until the window ends
+   (replacing the 26 Nov rule that kept lists masked). An export stays masked: a downloaded file cannot expire. */
+const EXPORT_MASKED = false;
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
 const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
@@ -31,33 +31,19 @@ const list = async (req, res) => {
   const paging = parseListQuery(q, { sortable: Object.keys(SORTS), defaultSort: "id", defaultOrder: "desc" });
   let result;
   try {
-    result = await helper.list(q, paging, LIST_MASKED);
+    result = await helper.list(q, paging, revealed(req));
   } catch (error) {
     if (TOO_SLOW.test(String(error && error.message))) return tooSlow(res);
     throw error;
   }
-  return res.status(200).json({
-    success: "1",
-    message: "Bookings",
-    type: "booking_list",
-    data: {
-      rows: result.rows,
-      total: result.total,
-      page: result.page,
-      per_page: result.perPage,
-      total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
-      counts: result.counts,
-      identity_revealed: result.identity_revealed,
-      notice: result.notice,
-    },
-  });
+  return response.list(res, "Bookings", "booking_list", result);
 };
 
 // GET /export.csv
 const exportCsv = async (req, res) => {
   let prepared;
   try {
-    prepared = await helper.prepareExport(req.validQuery, LIST_MASKED);
+    prepared = await helper.prepareExport(req.validQuery, EXPORT_MASKED);
   } catch (error) {
     if (TOO_SLOW.test(String(error && error.message))) return tooSlow(res);
     throw error;
@@ -95,7 +81,7 @@ const guests = async (req, res) => {
   const paging = parseListQuery(req.validQuery, { sortable: Object.keys(guestList.SORTS), defaultSort: "total_bookings", defaultOrder: "desc" });
   let result;
   try {
-    result = await guestList.list(req.validQuery, paging);
+    result = await guestList.list(req.validQuery, paging, revealed(req));
   } catch (error) {
     if (TOO_SLOW.test(String(error && error.message))) return response.error(res, "This search took too long. Type more of the name, then try again.", 503, "too_slow");
     throw error;
@@ -106,13 +92,16 @@ const guests = async (req, res) => {
     page: result.page,
     per_page: result.perPage,
     total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
+    identity_revealed: result.identity_revealed,
+    identity_pending: result.identity_pending,
+    notice: result.notice,
   });
 };
 
 // GET /calendar/day
 const day = async (req, res) => {
   try {
-    return answer(res, await calendar.day(req.validQuery, LIST_MASKED));
+    return answer(res, await calendar.day(req.validQuery, revealed(req)));
   } catch (error) {
     if (TOO_SLOW.test(String(error && error.message))) return tooSlow(res);
     throw error;

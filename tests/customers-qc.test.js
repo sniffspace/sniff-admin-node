@@ -12,7 +12,7 @@ const authHelper = require("../src/modules/auth/auth.helper");
 const { queries, buildWhere, utc } = require("../src/modules/customers/customers.queries");
 const { identity } = require("../src/services/identity.service");
 const fakeDb = require("./_fake-db");
-const { unlock: unlockIdentityAccess } = require("./_identity-access");
+const { unlock: unlockIdentityAccess, access: identityAccessStore } = require("./_identity-access");
 
 const ROLES = [
   { id: 1, name: "Administrator", access_level: "all", access_type: "all" },
@@ -61,15 +61,21 @@ const real = {
   counts: queries.counts,
   updateFlags: queries.updateFlags,
   check: laravel.checkEmailPassword,
-  search: laravel.searchUsers,
+  /* Two different functions: one key each, or the second would overwrite the first and laravel.searchUsers would be
+     "restored" to the identity search. */
+  laravelSearch: laravel.searchUsers,
   lookup: identity.lookup,
+  forList: identity.forList,
   available: identity.available,
   findIds: identity.findIds,
-  search: identity.search,
+  identitySearch: identity.search,
 };
 
 beforeEach(() => {
   authHelper.resetLockouts();
+  /* The fake database numbers sessions from 1 in every test, so a window left open by an earlier test would belong
+     to this test's session of the same number. */
+  identityAccessStore._reset();
   calls = [];
   row = { ...CUSTOMER };
   laravelSearch = async () => ({ ok: true, ids: [777, 778] });
@@ -78,6 +84,13 @@ beforeEach(() => {
   identity.lookup = (ids) => {
     calls.push({ name: "identityLookup", ids });
     return lookup(ids);
+  };
+  /* After the code the list reads its people through identity.forList (owner, 4 Dec 2026): the same store, with
+     nobody still being read. */
+  identity.forList = async (ids) => {
+    calls.push({ name: "identityForList", ids });
+    const r = await lookup(ids);
+    return r.ok ? { ...r, pending: new Set() } : r;
   };
   identity.available = () => false; // search falls back to the Laravel service unless a test says otherwise
   queries.list = async (filters, paging) => {
@@ -105,8 +118,8 @@ afterEach(() => {
   db.restore();
   Object.assign(queries, { list: real.list, one: real.one, counts: real.counts, updateFlags: real.updateFlags });
   laravel.checkEmailPassword = real.check;
-  laravel.searchUsers = real.search;
-  Object.assign(identity, { lookup: real.lookup, available: real.available, findIds: real.findIds, search: real.search });
+  laravel.searchUsers = real.laravelSearch;
+  Object.assign(identity, { lookup: real.lookup, forList: real.forList, available: real.available, findIds: real.findIds, search: real.identitySearch });
 });
 
 const tokenFor = async (id) => (await request(app).post("/api/auth/sign-in").send({ email: `u${id}@t.example`, password: "pw" })).body.data.token;
@@ -136,7 +149,14 @@ test("customers need a session; viewing needs customers.view, switches need cust
 
 /* ===================== list ===================== */
 
-test("the list answers the standard shape with readable labels and the MASKED email, mobile and surname - even after the code (owner, 26 Nov 2026)", async () => {
+test("the list answers the standard shape with readable labels: the MASKED email, mobile and surname without the code, the real ones after it (owner, 4 Dec 2026)", async () => {
+  const masked = await (await as(1, { withAccessCode: false })).get("/api/customers");
+  assert.equal(masked.body.data.rows[0].identity, "masked");
+  assert.equal(masked.body.data.identity_revealed, false);
+  assert.equal(masked.body.data.notice, null);
+  assert.doesNotMatch(JSON.stringify(masked.body), /sarah\.obrien@gmail\.com|O'Brien|0412345678/, "nothing real before the code");
+  assert.equal(calls.find((x) => x.name === "identityForList"), undefined, "nothing is read before the code");
+
   const admin = await as(1);
   const res = await admin.get("/api/customers");
   assert.equal(res.status, 200);
@@ -146,11 +166,14 @@ test("the list answers the standard shape with readable labels and the MASKED em
   assert.equal(c.account_label, "Dog owner and host");
   assert.equal(c.verified, false, "one flag off = not verified");
   assert.deepEqual(c.flags, { mobileverification: "1", emailverification: "1", idverification: "0", isgreenidverified: "1" });
-  assert.equal(c.identity, "masked");
-  assert.doesNotMatch(JSON.stringify(res.body), /sarah\.obrien@gmail\.com|O'Brien|0412345678/, "nothing real in a list");
+  /* Owner, 4 Dec 2026 (replacing the 26 Nov rule): after the code the list shows the real details too. */
+  assert.deepEqual([c.identity, c.email, c.lastname, c.mobile], ["ok", REAL.email, REAL.lastname, REAL.mobile]);
+  assert.equal(res.body.data.identity_revealed, true);
+  assert.equal(res.body.data.identity_pending, 0);
   assert.equal(c.newsletter, true);
   assert.equal(res.body.data.notice, null);
-  assert.equal(calls.find((x) => x.name === "identityLookup"), undefined, "the sign-in store is never asked for a list");
+  assert.equal(calls.filter((x) => x.name === "identityForList").length, 1, "one read for the page's people");
+  assert.equal(calls.find((x) => x.name === "identityLookup"), undefined, "a list never uses the read of a record page");
 });
 
 test("real details unavailable on a customer's own page (after the code): the field is empty and the notice says why", async () => {
@@ -294,12 +317,12 @@ test("search: Laravel is asked for the whole value; its ids join the name/id mat
   assert.equal(calls.find((c) => c.name === "list").filters.search_ids, undefined);
 });
 
-test("buildWhere: customers only, deleted hidden unless asked, LIKE wildcards in the search are escaped, values bound", () => {
+test("buildWhere: customers only, LIKE wildcards in the search are escaped, values bound (status rules: customers-status-all-qc)", () => {
   assert.match(buildWhere({}).where, /^\(u\.roll_id = 0 OR u\.roll_id IS NULL\)/, "no front role known -> only people with no role, never everyone");
   const plain = buildWhere({ roll_ids: [6] });
   assert.match(plain.where, /^\(u\.roll_id IN \(:customerRolls\) OR u\.roll_id = 0 OR u\.roll_id IS NULL\)/, "the app's rule: a front role OR no role (no JOIN)");
   assert.deepEqual(plain.replacements.customerRolls, [6]);
-  assert.match(plain.where, /\(u\.is_deleted <> '1' OR u\.is_deleted IS NULL\)/, "an empty is_deleted (5 real rows) is a live account");
+  assert.match(buildWhere({ roll_ids: [6], status: "active" }).where, /\(u\.is_deleted <> '1' OR u\.is_deleted IS NULL\)/, "an empty is_deleted (5 real rows) is a live account");
   assert.match(buildWhere({ status: "deleted" }).where, /u\.is_deleted = '1'/);
   const s = buildWhere({ search: "50%_off\\" });
   assert.equal(s.replacements.like, "%50\\%\\_off\\\\%");

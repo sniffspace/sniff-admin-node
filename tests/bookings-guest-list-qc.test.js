@@ -1,6 +1,7 @@
 // The guest booking list (myAdmin's guest_booking_list, owner 30 Nov 2026): guests ranked by how
 // many bookings they hold. Rights, validation, the exact SQL of each read (grouped first so a
-// million bookings are never joined to every user), masked names, and paging. SQL is stubbed.
+// million bookings are never joined to every user), masked names before the access code and real
+// surnames after it (owner, 4 Dec 2026), and paging. SQL is stubbed.
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const request = require("supertest");
@@ -12,6 +13,7 @@ const { sequelize } = require("../src/bootstrap/database");
 const { identity } = require("../src/services/identity.service");
 const { forgetDeleted } = require("../src/modules/bookings/bookings.queries");
 const fakeDb = require("./_fake-db");
+const { unlock: unlockIdentityAccess, access: identityAccessStore } = require("./_identity-access");
 
 const ROLES = [
   { id: 1, name: "Administrator", access_level: "all", access_type: "all" },
@@ -28,6 +30,7 @@ let deletedRows;
 const saved = {};
 beforeEach(() => {
   authHelper.resetLockouts();
+  identityAccessStore._reset();
   forgetDeleted();
   sqls = [];
   lookups = 0;
@@ -59,8 +62,9 @@ afterEach(() => {
   laravel.checkEmailPassword = saved.check;
 });
 
-const as = async (id) => {
+const as = async (id, { code = false } = {}) => {
   const token = (await request(app).post("/api/auth/sign-in").send({ email: `u${id}@t.example`, password: "pw" })).body.data.token;
+  if (code) unlockIdentityAccess(token);
   return { get: (url) => request(app).get(url).set("Authorization", `Bearer ${token}`) };
 };
 const reads = () => sqls.filter((s) => /total_booking|AS total\b/.test(s.sql));
@@ -73,15 +77,43 @@ test("rights: signed out 401; without bookings.view 403; the word guests never r
   assert.equal(res.body.success, "1");
 });
 
-test("the list: masked surname, the count as a number, paging totals; the sign-in store is never asked", async () => {
+test("the list without the access code: masked surname, the count as a number, paging totals; the sign-in store is never asked", async () => {
   const res = await (await as(1)).get("/api/bookings/guests");
-  assert.deepEqual(res.body.data.rows[0], { id: 700, firstname: "Donna", lastname: "E****", account_no: "20286", state: "NSW", postcode: "2000", joined: "2025-03-04 10:00:00", total_bookings: 12 });
-  assert.deepEqual(res.body.data.rows[1], { id: 701, firstname: "Ubed", lastname: "N**", account_no: "", state: "", postcode: "", joined: "2025-03-04 10:00:00", total_bookings: 3 });
+  assert.deepEqual(res.body.data.rows[0], { id: 700, firstname: "Donna", lastname: "E****", identity: "masked", account_no: "20286", state: "NSW", postcode: "2000", joined: "2025-03-04 10:00:00", total_bookings: 12 });
+  assert.deepEqual(res.body.data.rows[1], { id: 701, firstname: "Ubed", lastname: "N**", identity: "masked", account_no: "", state: "", postcode: "", joined: "2025-03-04 10:00:00", total_bookings: 3 });
+  assert.deepEqual([res.body.data.identity_revealed, res.body.data.identity_pending, res.body.data.notice], [false, 0, null]);
   assert.equal(res.body.data.total, 41);
   assert.equal(res.body.data.total_pages, 2);
   assert.equal(res.body.data.page, 1);
   assert.equal(res.body.data.per_page, 25);
-  assert.equal(lookups, 0, "a list stays masked: no call to the sign-in store");
+  assert.equal(lookups, 0, "without the code nothing is read");
+});
+
+test("after the access code: the real surname through the list's read; one still being read keeps its masked copy and is counted (owner, 4 Dec 2026)", async () => {
+  const savedForList = identity.forList;
+  const listReads = [];
+  identity.forList = async (ids) => {
+    listReads.push(ids.map(Number));
+    return { ok: true, byId: new Map([[700, { lastname: "Evans", email: "donna@example.test" }]]), pending: new Set([701]) };
+  };
+  try {
+    const res = await (await as(1, { code: true })).get("/api/bookings/guests");
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.body.data.rows[0].lastname, res.body.data.rows[0].identity], ["Evans", "ok"]);
+    assert.deepEqual([res.body.data.rows[1].lastname, res.body.data.rows[1].identity], ["N**", "pending"], "never a blank surname while it is read");
+    assert.deepEqual([res.body.data.identity_revealed, res.body.data.identity_pending, res.body.data.notice], [true, 1, null]);
+    assert.deepEqual(listReads, [[700, 701]], "one read for the page's people");
+    assert.equal(lookups, 0, "a list never uses the read of a record page");
+
+    identity.forList = async () => ({ ok: false, reason: "timeout" });
+    const down = await (await as(1, { code: true })).get("/api/bookings/guests");
+    assert.equal(down.status, 200, "the list still shows");
+    assert.deepEqual(down.body.data.rows.map((r) => [r.lastname, r.identity]), [["E****", "masked"], ["N**", "masked"]]);
+    assert.equal(down.body.data.identity_pending, 0, "nothing to wait for: the screen does not keep asking");
+    assert.match(down.body.data.notice, /could not be loaded/);
+  } finally {
+    identity.forList = savedForList;
+  }
 });
 
 test("default read: bookings are grouped and cut to one page BEFORE users are joined, under the time limit", async () => {

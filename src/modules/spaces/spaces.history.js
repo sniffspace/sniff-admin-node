@@ -10,6 +10,8 @@
 //    entries are not found within the limit gets the notice below.
 const { sequelize } = require("../../bootstrap/database");
 const { identity } = require("../../services/identity.service");
+const { showsReal, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
+const { firstNamesOf, nameFor } = require("../../helpers/stored-names.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 
@@ -159,13 +161,21 @@ const appHistory = async (space, q, revealed = false) => {
      WHERE ${where} ORDER BY l.id DESC LIMIT :limit OFFSET :offset`,
     { replacements: { spaceId, actions, limit: q.per_page, offset: (q.page - 1) * q.per_page } },
   );
-  /* CHANGE-2820 - hidden: the main table's masked surname, and the sign-in store is not asked. */
-  const lookup = revealed ? await identity.lookup(rows.map((r) => r.user_id).filter(Boolean)) : null;
+  /* CHANGE-2820 - hidden: the main table's masked surname, and the sign-in store is not asked. After the code the
+     surnames are read as a list's are (identity.forList, owner 4 Dec 2026); one still being read stays masked. An
+     admin's change names the admin as kept in its metadata - a masked copy too - so the admin is read with them. */
+  const metas = rows.map((r) => parse(r.metadata) || {});
+  const adminOf = (r, meta) => (r.actor_role === "system" && meta.admin_name ? Number(meta.admin_id) || null : null);
+  const admins = rows.map((r, i) => adminOf(r, metas[i])).filter(Boolean);
+  const lookup = revealed ? await identity.forList([...rows.map((r) => r.user_id), ...admins].filter(Boolean)) : null;
+  const firstNames = lookup && lookup.ok && admins.length ? await firstNamesOf(admins) : new Map();
   return {
-    rows: rows.map((r) => {
-      const real = revealed && lookup && lookup.ok ? lookup.byId.get(Number(r.user_id)) : null;
-      const meta = parse(r.metadata) || {};
-      const name = (r.actor_role === "system" && meta.admin_name) || [r.firstname, revealed ? real && real.lastname : r.masked_lastname].filter(Boolean).join(" ") || (r.user_id ? `User ${r.user_id}` : "");
+    rows: rows.map((r, i) => {
+      const shown = showsReal(revealed, lookup, r.user_id);
+      const real = shown ? lookup.byId.get(Number(r.user_id)) : null;
+      const meta = metas[i];
+      const adminName = r.actor_role === "system" && meta.admin_name ? nameFor({ id: adminOf(r, meta), stored: meta.admin_name, revealed, lookup, firstNames }) : "";
+      const name = adminName || [r.firstname, shown ? real && real.lastname : r.masked_lastname].filter(Boolean).join(" ") || (r.user_id ? `User ${r.user_id}` : "");
       return {
         id: Number(r.id),
         when: r.createdAt || null, // UTC, as the app writes it
@@ -178,42 +188,27 @@ const appHistory = async (space, q, revealed = false) => {
       };
     }),
     total: Number(n),
-    notice: !revealed || lookup?.ok ? null : "Some surnames could not be loaded from the sign-in service right now.",
+    ...listIdentity(revealed, lookup),
+    notice: rows.length ? listIdentityNotice(revealed, lookup) : null,
   };
 };
 
-const oldSiteHistory = async (space, q) => {
-  if (!space.space_id) return { rows: [], total: 0, notice: "This space has no space number, so the old site never filed anything under it." };
-  try {
-    const [rows] = await sequelize.query(
-      `SELECT /*+ MAX_EXECUTION_TIME(5000) */ id, user_id, user_name, user_type, log_type, description, created_date
-       FROM dtm_log WHERE job_id = :spaceNo AND log_type LIKE 'space%'
-       ORDER BY id DESC LIMIT :limit OFFSET :offset`,
-      { replacements: { spaceNo: Number(space.space_id), limit: q.per_page + 1, offset: (q.page - 1) * q.per_page } },
-    );
-    const more = rows.length > q.per_page;
-    return {
-      rows: rows.slice(0, q.per_page).map((r) => ({
-        id: Number(r.id),
-        when: r.created_date || null, // Sydney wall clock, as the old site writes it
-        when_space_time: spaceTime(r.created_date, space, "sydney"),
-        action: r.log_type,
-        action_label: r.log_type,
-        who: { id: r.user_id ? Number(r.user_id) : null, name: r.user_name || "", role: r.user_type || "" },
-        summary: toDisplayText(r.description, { singleLine: true }).slice(0, 1000),
-        changes: [],
-      })),
-      /* No COUNT on an unindexed table: the page says whether there is a next one. */
-      total: null,
-      has_more: more,
-      notice: null,
-    };
-  } catch (error) {
-    if (/max_execution_time|maximum statement execution time/i.test(error.message)) {
-      return { rows: [], total: null, has_more: false, notice: "The site log is too large to search by space (millions of rows and no index on the space number), so the old site’s entries cannot be shown here. The new system’s history is on the other tab." };
-    }
-    throw error;
-  }
+/**
+ * The old site's entries for a space, from the site log, with who wrote each one.
+ *
+ * @param {object} space - The space row (id, space number, where it is).
+ * @param {object} q - The validated query (page, per_page).
+ * @param {boolean} [revealed=false] - The session has entered its access code: names are read as a list's are.
+ * @returns {Promise<object>} The rows, has_more, identity_revealed / identity_pending and any notice.
+ */
+const oldSiteHistory = async (space, q, revealed) => {
+  const result = await require('./spaces.logs').list(q, revealed, space);
+  if (result.status !== '1') return result;
+  const page = result.data;
+  return { ...page, rows: page.rows.map(row => ({
+    id: row.id, when: row.when, when_space_time: spaceTime(row.when, space, "sydney"), action: row.kind, action_label: row.kind || 'Site entry',
+    who: row.who, summary: row.summary, changed_fields: row.changed, changes: [],
+  })) };
 };
 
 const list = async (spaceId, q, revealed = false) => {
@@ -222,7 +217,8 @@ const list = async (spaceId, q, revealed = false) => {
      FROM dtm_spaces s LEFT JOIN dtm_user u ON u.id = s.userid WHERE s.id = :spaceId`, { replacements: { spaceId } });
   const space = found[0];
   if (!space) return fail(404, "not_found", "That space does not exist.");
-  const result = q.source === "old_site" ? await oldSiteHistory(space, q) : await appHistory(space, q, revealed);
+  const result = q.source === "old_site" ? await oldSiteHistory(space, q, revealed) : await appHistory(space, q, revealed);
+  if (result.status === "0") return result;
   return ok("History", "space_history", {
     source: q.source,
     ...result,

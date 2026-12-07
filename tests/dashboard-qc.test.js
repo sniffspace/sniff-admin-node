@@ -86,7 +86,7 @@ test("periods resolve to whole calendar days [from, to) and compare like for lik
   const today = "2026-10-09";
   const cases = [
     ["this_month", { from: "2026-10-01", to: "2026-10-10", toInclusive: "2026-10-09" }, { from: "2026-09-01", to: "2026-09-10" }],
-    ["last_month", { from: "2026-09-01", to: "2026-10-01", toInclusive: "2026-09-30" }, { from: "2026-08-01", to: "2026-08-31" }],
+    ["last_month", { from: "2026-09-01", to: "2026-10-01", toInclusive: "2026-09-30" }, { from: "2026-08-01", to: "2026-09-01" }],
     ["last_30_days", { from: "2026-09-10", to: "2026-10-10", toInclusive: "2026-10-09" }, { from: "2026-08-11", to: "2026-09-10" }],
     ["this_year", { from: "2026-01-01", to: "2026-10-10", toInclusive: "2026-10-09" }, { from: "2025-01-01", to: "2025-10-10" }],
   ];

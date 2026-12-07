@@ -15,9 +15,10 @@ const dogLog = async ({ id, ownerId, action, summary, changes, adminId, transact
   });
 
 const create = async (input, actor) => {
-  for (const key of ['name', 'breed', 'description', 'weight', 'birthdate']) {
+  for (const key of ['name', 'breed', 'description', 'weight', 'birthdate', 'vaccinationdate']) {
     const message = strictChangeError(key, input[key]);
-    if (message) return fail(422, 'dog_validation', message);
+    // The field is named, so the form shows the message under it (owner, 3 Dec 2026).
+    if (message) return { ...fail(422, 'dog_validation', message), data: { field: key } };
   }
   const result = await sequelize.transaction(async (transaction) => {
     const [owners] = await sequelize.query(`SELECT id, access_level, account_type, active, is_deleted FROM dtm_user WHERE id = :id FOR UPDATE`,

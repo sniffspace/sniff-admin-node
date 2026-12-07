@@ -11,6 +11,24 @@ const controller = require("./bookings.controller");
 const router = express.Router();
 router.use(requireAdmin);
 
+/**
+ * @swagger
+ * /api/bookings:
+ *   get:
+ *     summary: List bookings with exact server filters and server sort on every column
+ *     description: Lists stay masked (the booking row's own masked copies) even after the access code. Each row carries `discount` - its gift card (masked code, who bought it, what the card's history records for this booking and whether that matches) or its coupon, or null.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: sort, description: Empty values go last in both directions and every order ends on the booking ID., schema: { type: string, enum: [id, date, booked, total_cents, discount_cents, space, status] } }
+ *       - { in: query, name: order, schema: { type: string, enum: [asc, desc] } }
+ *       - { in: query, name: discount, description: gift_check = gift-card bookings whose amount is not what the card's history records for them., schema: { type: string, enum: [any, none, coupon, gift, gift_check] } }
+ *     responses:
+ *       200: { description: Paginated bookings with counts by status }
+ *       400: { description: Invalid filters }
+ *       401: { description: Sign-in required }
+ *       403: { description: Permission required }
+ *       503: { description: The search took too long - narrow it }
+ */
 router.get("/", requirePermission("bookings.view"), validate(v.list, "query"), controller.list);
 
 /* CSV of exactly what the list's filters and search match; checked first, then streamed. */

@@ -1,6 +1,6 @@
 // Space logs (myAdmin's space_log page, owner 30 Nov 2026: "old myadmin ki tarah"): every space
 // entry in the site log, newest first, filtered by space number, space name or day. The site log
-// holds millions of rows, so it is never counted and every read carries a time limit. SQL is stubbed.
+// has bounded reads and returns the exact matching count. SQL is stubbed.
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const request = require("supertest");
@@ -34,7 +34,9 @@ beforeEach(() => {
     sqls.push({ sql: text, replacements: options.replacements || {} });
     if (text.includes("FROM dtm_log")) {
       if (slow) throw new Error("Query execution was interrupted, maximum statement execution time exceeded");
-      return [logRows.slice(0, options.replacements.limit), []];
+      const r = options.replacements;
+      const page = logRows.slice(r.offset, r.offset + r.limit);
+      return [(page.length ? page : [{ id: null }]).map(row => ({ ...row, matching_total: logRows.length })), []];
     }
     if (text.includes("FROM dtm_spaces")) return [[{ id: 565, space_id: 1099 }, { id: 1099, space_id: 7700 }], []];
     return [[], []];
@@ -64,13 +66,13 @@ test("rights: signed out 401; without spaces.view 403; the word logs never reads
   assert.equal((await (await as(1)).get("/api/spaces/logs")).status, 200);
 });
 
-test("the read: only space entries, newest first, one row more than the page, never counted, under a time limit", async () => {
+test("the count and page use the same statement and ordered bounded SQL", async () => {
   await (await as(1)).get("/api/spaces/logs?page=2&per_page=10");
   const read = logRead();
-  assert.match(read.sql, /SELECT \/\*\+ MAX_EXECUTION_TIME\(\d+\) \*\/ id, user_id, user_name, user_type, log_type, description, space_name, job_id, changes_in_column, created_date, device FROM dtm_log WHERE log_type LIKE 'space%' ORDER BY id DESC LIMIT :limit OFFSET :offset$/);
-  assert.equal(read.replacements.limit, 11);
+  assert.match(read.sql, /MAX_EXECUTION_TIME/);
+  assert.match(read.sql, /COUNT\(\*\).*ORDER BY id DESC LIMIT :limit OFFSET :offset/);
+  assert.equal(read.replacements.limit, 10);
   assert.equal(read.replacements.offset, 10);
-  assert.ok(!sqls.some((s) => /COUNT\(/i.test(s.sql) && s.sql.includes("dtm_log")), "the site log is never counted");
 });
 
 test("a row: plain text, the space linked by its row id, an entry with no space or user still shown", async () => {
@@ -94,18 +96,15 @@ test("the app files a space as 300 + its row id: such an entry links to that spa
   assert.match(sqls.find((s) => s.sql.includes("FROM dtm_spaces")).sql, /WHERE space_id IN \(:numbers\) OR id IN \(:ids\)$/);
 });
 
-test("paging without a count: a further page is known from the extra row, and the total says 'at least'", async () => {
+test("the SQL count remains exact on the first, last and empty page", async () => {
   logRows = Array.from({ length: 30 }, (_, i) => LOG({ id: 9100 - i }));
-  let res = await (await as(1)).get("/api/spaces/logs?per_page=25");
-  assert.equal(res.body.data.rows.length, 25);
-  assert.equal(res.body.data.total_is_capped, true);
-  assert.equal(res.body.data.total, 25);
-  assert.equal(res.body.data.total_pages, 2);
-  logRows = [LOG()];
-  res = await (await as(1)).get("/api/spaces/logs?page=3&per_page=25");
-  assert.equal(res.body.data.total_is_capped, false);
-  assert.equal(res.body.data.total, 51);
-  assert.equal(res.body.data.total_pages, 3);
+  for (const [page, length] of [[1, 25], [2, 5], [3, 0]]) {
+    const res = await (await as(1)).get(`/api/spaces/logs?page=${page}&per_page=25`);
+    assert.equal(res.body.data.rows.length, length);
+    assert.equal(res.body.data.total_is_capped, false);
+    assert.equal(res.body.data.total, 30);
+    assert.equal(res.body.data.total_pages, 2);
+  }
 });
 
 test("filters: space number, space name (wildcards escaped, value bound) and one day as a range", async () => {
@@ -122,12 +121,12 @@ test("filters: space number, space name (wildcards escaped, value bound) and one
   assert.equal(logRead().replacements.to, "2027-01-01 00:00:00", "the day after 31 December is next year");
 });
 
-test("a search the site log cannot finish in time answers with a plain notice, not an error", async () => {
+test("a timeout returns a retryable response without inventing a zero total", async () => {
   slow = true;
   const res = await (await as(1)).get("/api/spaces/logs?space_no=1099");
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body.data.rows, []);
-  assert.match(res.body.data.notice, /too large to search/i);
+  assert.equal(res.status, 503);
+  assert.equal(res.body.data, undefined);
+  assert.match(res.body.message, /too large to search/i);
 });
 
 test("the screen's standard table keys (sort, order, search) are accepted and ignored: the log is always newest first", async () => {

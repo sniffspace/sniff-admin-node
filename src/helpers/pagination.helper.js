@@ -72,4 +72,39 @@ const listQuerySchema = (sortable = []) =>
     search: searchField.messages({ "string.max": "Search text is too long (100 characters at most)." }),
   });
 
-module.exports = { PER_PAGE_OPTIONS, DEFAULT_PER_PAGE, MAX_PAGE, parseListQuery, orderClause, listQuerySchema, searchField, normaliseSearch };
+/** Builds navigation and display values for one page of returned records.
+ *
+ * @param {object} data - Validated paging fields and the number of rows actually returned.
+ * @returns {object} The complete navigation contract rendered by the admin.
+ */
+function paginationView({ page, per_page, total, rowCount, total_pages }) {
+  const last = total_pages ?? Math.max(1, Math.ceil(total / per_page));
+  const from = rowCount ? (page - 1) * per_page + 1 : 0;
+  const to = rowCount ? from + rowCount - 1 : 0;
+  const display = number => number.toLocaleString('en-AU');
+  const count = display(total);
+  const centre = Math.min(page, last);
+  const pages = [];
+  const start = last <= 7 ? 1 : Math.max(2, centre - 1);
+  const end = last <= 7 ? last : Math.min(last - 1, centre + 1);
+  if (last > 7) {
+    pages.push(1);
+    if (start > 2) pages.push(null);
+  }
+  for (let value = start; value <= end; value++) pages.push(value);
+  if (last > 7) {
+    if (end < last - 1) pages.push(null);
+    pages.push(last);
+  }
+  const summary = !total ? '0 records' : rowCount ? `Showing ${display(from)}–${display(to)} of ${count}` : `No rows on this page · ${count} records`;
+  return {
+    page, per_page, total_pages: last, from, to, summary, pages,
+    per_page_options: PER_PAGE_OPTIONS,
+    previous_page: page > 1 ? Math.min(last, page - 1) : null,
+    next_page: page < last ? page + 1 : null,
+    page_label: `Page ${display(page)} of ${display(last)}`,
+    compact_label: `${display(page)} / ${display(last)}`,
+  };
+}
+
+module.exports = { paginationView, PER_PAGE_OPTIONS, DEFAULT_PER_PAGE, MAX_PAGE, parseListQuery, orderClause, listQuerySchema, searchField, normaliseSearch };

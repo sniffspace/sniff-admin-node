@@ -261,9 +261,16 @@ test("GET /admins: admin-role accounts only, and every filter, search, sort and 
   }
 });
 
-test("CHANGE-2820: an admin's email and surname are masked in the list - before and after the access code (owner, 26 Nov 2026)", async () => {
+test("CHANGE-2820: an admin's email and surname are masked in the list before the access code, and real after it until the window ends (owner, 4 Dec 2026)", async () => {
   const savedLookup = identity.lookup;
-  identity.lookup = async (ids) => ({ ok: true, byId: new Map(ids.map((id) => [Number(id), { email: `real${id}@example.test`, lastname: `Surname${id}`, unreadable: false }])) });
+  const savedForList = identity.forList;
+  const real = (ids) => new Map(ids.map((id) => [Number(id), { email: `real${id}@example.test`, lastname: `Surname${id}`, unreadable: false }]));
+  let listReads = 0;
+  identity.lookup = async (ids) => ({ ok: true, byId: real(ids) });
+  identity.forList = async (ids) => {
+    listReads += 1;
+    return { ok: true, byId: real(ids), pending: new Set() };
+  };
   try {
     const token = await tokenFor(1);
     const admin = as(token);
@@ -276,15 +283,19 @@ test("CHANGE-2820: an admin's email and surname are masked in the list - before 
     assert.equal(masked.body.data.identity_revealed, false);
     assert.doesNotMatch(JSON.stringify(masked.body), /real\d+@example\.test|Surname\d/);
 
+    assert.equal(listReads, 0, "nothing is read before the code");
+
     unlockIdentityAccess(token);
-    /* Owner, 26 Nov 2026: a list stays masked even after the code, as in myAdmin. */
-    const still = await admin.get("/api/admins");
-    const stillRow = still.body.data.rows.find((r) => r.id === 2);
-    assert.equal(stillRow.identity, "masked");
-    assert.equal(still.body.data.identity_revealed, false);
-    assert.doesNotMatch(JSON.stringify(still.body), /real\d+@example\.test|Surname\d/);
+    /* Owner, 4 Dec 2026: after the code the list shows real details too (replacing the 26 Nov rule). */
+    const real2 = await admin.get("/api/admins");
+    const realRow = real2.body.data.rows.find((r) => r.id === 2);
+    assert.deepEqual([realRow.email, realRow.lastname, realRow.identity], ["real2@example.test", "Surname2", "ok"]);
+    assert.equal(real2.body.data.identity_revealed, true);
+    assert.equal(real2.body.data.identity_pending, 0);
+    assert.equal(listReads, 1);
   } finally {
     identity.lookup = savedLookup;
+    identity.forList = savedForList;
   }
 });
 

@@ -10,13 +10,12 @@ const actor = (req) => ({ id: req.admin.id, user: req.adminUser });
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
 // GET /options/customers
-const customerOptions = async (req, res) => response.list(res, 'Customers', 'space_alert_owner_options', await require('../coupons/coupons.helper').options('customers', req.validQuery, LIST_MASKED));
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+const customerOptions = async (req, res) => response.list(res, 'Customers', 'space_alert_owner_options', await require('../coupons/coupons.helper').options('customers', req.validQuery, revealed(req)));
+/* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
+   replaces the 26 Nov rule that kept them masked). */
 
 // GET /
-const list = async (req, res) => response.list(res, 'Space alerts', 'space_alert_list', await helper.list(req.validQuery, parseListQuery(req.validQuery, { sortable: Object.keys(helper.sorts), defaultSort: 'id' }), LIST_MASKED));
+const list = async (req, res) => response.list(res, 'Space alerts', 'space_alert_list', await helper.list(req.validQuery, parseListQuery(req.validQuery, { sortable: Object.keys(helper.sorts), defaultSort: 'id' }), revealed(req)));
 
 // GET /:id
 const one = async (req, res) => answer(res, await helper.one(req.validParams.id, revealed(req)));

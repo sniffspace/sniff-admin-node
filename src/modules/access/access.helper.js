@@ -15,6 +15,7 @@ const { ACTIONS, PERMISSIONS, PERMISSION_SET, MANAGED_PAIRS, pairKey, isMapped, 
 const { siteNow } = require("../../helpers/clock.helper");
 const log = require("../../helpers/log.helper");
 const { identity } = require("../../services/identity.service");
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 
 const ok = (message, type, data, code = 200) => ({ status: "1", code, type, message, data });
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
@@ -230,10 +231,12 @@ const listAdmins = async ({ page, perPage, sort, order, search, role_id: roleId,
     raw: true,
   });
 
-  /* Real email / surname only after the access code, from the sign-in store. */
-  const lookup = revealed ? await identity.lookup(users.map((u) => u.id), { exact: true }) : null;
+  /* Real email / surname only after the access code, from the sign-in store - on the list too, until the window ends
+     (owner, 4 Dec 2026), read as a list's are: one still being read keeps the masked copies for that moment. */
+  const lookup = revealed ? await identity.forList(users.map((u) => u.id)) : null;
   const term = String(search || "").trim().toLowerCase();
-  let rows = users.map((u) => adminRow(u, rolesById, lookup, revealed));
+  const row = (u) => (showsReal(revealed, lookup, u.id) ? adminRow(u, rolesById, lookup, true) : { ...adminRow(u, rolesById, null, false), identity: isPending(revealed, lookup, u.id) ? "pending" : "masked" });
+  let rows = users.map(row);
   if (term) rows = rows.filter((r) => String(r.id) === term || r.firstname.toLowerCase().includes(term) || (r.role && r.role.name.toLowerCase().includes(term)));
   if (roleId !== undefined) rows = rows.filter((r) => r.role && String(r.role.id) === String(roleId));
   if (active !== undefined) rows = rows.filter((r) => r.active === active);
@@ -255,8 +258,8 @@ const listAdmins = async ({ page, perPage, sort, order, search, role_id: roleId,
     total,
     page,
     perPage,
-    identity_revealed: revealed,
-    notice: revealed && lookup && !lookup.ok ? "Real names and email addresses could not be loaded from the sign-in service right now." : null,
+    ...listIdentity(revealed, lookup),
+    notice: users.length ? listIdentityNotice(revealed, lookup) : null,
   };
 };
 

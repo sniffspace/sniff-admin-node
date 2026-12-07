@@ -1,8 +1,13 @@
 // The rows a host's invoice is made from: the old InvoicePdf model's own queries
 // (sniff-livewebsite-stage/modules/mod_admintransaction/model/InvoicePdf.php),
 // run by node-admin on the same database, so the invoice carries the same data.
-// Months are compared the same way (MONTH()/YEAR() of the stored value, in this
-// connection's "+00:00" - the zone the old site's connection reads them in too).
+//
+// The ledger's booking_date and paid_date are TIMESTAMPs, and the old site's connection reads them on
+// Sydney time: its MONTH()/YEAR() name the Sydney month, and its invoice prints the Sydney day (a visit day it
+// saved is Sydney midnight, 13:00 or 14:00 UTC the day before). This connection reads them in UTC, so the
+// month is asked for as the UTC instants the Sydney month starts and ends at, and every date is printed on
+// the Sydney clock (BUG-3326). dtm_booking.booking_date is a DATETIME, the same in every zone, and keeps
+// the old query as it is.
 //
 // Two answers are taken from where the data lives now instead of copying an empty
 // or masked value (memory admin-finance-payouts-sniffbank-decisions):
@@ -12,22 +17,30 @@
 const { sequelize } = require("../../../bootstrap/database");
 const { identity } = require("../../../services/identity.service");
 const { positiveInt } = require("../../../config/env");
+const { monthStartUtc, siteWallOf } = require("../../../helpers/clock.helper");
 
 const hint = () => `/*+ MAX_EXECUTION_TIME(${positiveInt(process.env.LIST_QUERY_TIMEOUT_MS, 8000)}) */`;
-/** A stored timestamp as the text the old model read ("YYYY-MM-DD hh:mm:ss"). */
-const stored = (v) => {
-  if (v === null || v === undefined || v === "") return null;
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 19).replace("T", " ");
-  return String(v).slice(0, 19);
+/**
+ * One host's Sydney month, as the replacements the ledger queries read.
+ *
+ * @param {number|string} hostId - The host.
+ * @param {number|string} month - The month, 1-12.
+ * @param {number|string} year - The year.
+ * @returns {{hostId: number|string, startUtc: string, nextUtc: string}} The UTC instants the month starts and ends at.
+ */
+const sydneyMonth = (hostId, month, year) => {
+  const m = Number(month);
+  const y = Number(year);
+  return { hostId, startUtc: monthStartUtc(y, m), nextUtc: m === 12 ? monthStartUtc(y + 1, 1) : monthStartUtc(y, m + 1) };
 };
 const text = (v) => (v === null || v === undefined ? null : String(v));
 
 /** InvoicePdf::setData(): the host's rows of the booking month, with each booking's fees. */
 const rowsOf = async (hostId, month, year) => {
   const [rows] = await sequelize.query(
-    /* The old query word for word (only the time-limit hint added): rows of the same day keep the order MySQL gives the old admin. */
-    `SELECT ${hint()} t.userid, t.booking_id, t.type, t.description, t.amount, t.is_paid, t.booking_date, b.sniffspace_fee, b.service_fee, b.sub_total FROM \`dtm_transaction\` as t JOIN dtm_booking as b on t.booking_id=b.booking_id WHERE t.userid = :hostId AND (MONTH(t.booking_date) = :month AND YEAR(t.booking_date) = :year) AND t.booking_id != 0 GROUP BY t.id order by t.booking_date asc`,
-    { replacements: { hostId, month, year } },
+    /* The old query, the month asked for as its Sydney instants (and the time-limit hint added): rows of the same day keep the order MySQL gives the old admin. */
+    `SELECT ${hint()} t.userid, t.booking_id, t.type, t.description, t.amount, t.is_paid, t.booking_date, b.sniffspace_fee, b.service_fee, b.sub_total FROM \`dtm_transaction\` as t JOIN dtm_booking as b on t.booking_id=b.booking_id WHERE t.userid = :hostId AND (t.booking_date >= :startUtc AND t.booking_date < :nextUtc) AND t.booking_id != 0 GROUP BY t.id order by t.booking_date asc`,
+    { replacements: sydneyMonth(hostId, month, year) },
   );
   return rows.map((r) => ({
     booking_id: text(r.booking_id),
@@ -35,7 +48,7 @@ const rowsOf = async (hostId, month, year) => {
     description: text(r.description),
     amount: text(r.amount),
     is_paid: text(r.is_paid),
-    booking_date: stored(r.booking_date),
+    booking_date: siteWallOf(r.booking_date),
     sniffspace_fee: text(r.sniffspace_fee),
     service_fee: text(r.service_fee),
     sub_total: text(r.sub_total),
@@ -76,9 +89,9 @@ const paymentOf = async (hostId, month, year) => {
   const [[p]] = await sequelize.query(
     `SELECT ${hint()} d.paid_date, w.display_data
        FROM dtm_transaction d, dtm_user AS u LEFT JOIN dtm_customer_withdraw_methods AS w ON w.userid = u.id AND w.is_default = '1'
-      WHERE d.is_paid = '1' AND (MONTH(d.booking_date) = :month AND YEAR(d.booking_date) = :year) AND d.type = 'c' AND d.userid = u.id AND d.balance > 0 AND u.id = :hostId
+      WHERE d.is_paid = '1' AND (d.booking_date >= :startUtc AND d.booking_date < :nextUtc) AND d.type = 'c' AND d.userid = u.id AND d.balance > 0 AND u.id = :hostId
       ORDER BY d.id ASC, w.id ASC LIMIT 1`,
-    { replacements: { hostId, month, year } },
+    { replacements: sydneyMonth(hostId, month, year) },
   );
   if (!p) return null;
   let account = "";
@@ -88,15 +101,15 @@ const paymentOf = async (hostId, month, year) => {
   } catch {
     account = "";
   }
-  return { paid_date: stored(p.paid_date), account_number: account };
+  return { paid_date: siteWallOf(p.paid_date), account_number: account };
 };
 
 /** InvoicePdf::getClosingBalance(): the month's last row - $0.00 once it is paid. */
 const closingOf = async (hostId, month, year) => {
   const [[c]] = await sequelize.query(
     `SELECT ${hint()} is_paid, balance AS closing_balance FROM dtm_transaction
-      WHERE userid = :hostId AND (MONTH(booking_date) = :month AND YEAR(booking_date) = :year) AND booking_id != 0 ORDER BY id DESC LIMIT 1`,
-    { replacements: { hostId, month, year } },
+      WHERE userid = :hostId AND (booking_date >= :startUtc AND booking_date < :nextUtc) AND booking_id != 0 ORDER BY id DESC LIMIT 1`,
+    { replacements: sydneyMonth(hostId, month, year) },
   );
   return c ? { is_paid: text(c.is_paid), closing_balance: text(c.closing_balance) } : null;
 };

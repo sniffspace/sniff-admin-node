@@ -1,12 +1,23 @@
 const { sequelize } = require("../../bootstrap/database");
 const { withNamedLocks } = require("../../helpers/lock.helper");
 const { ActivityLog } = require("../../models");
-const { ok, fail, cents, dollars, insertIdOf } = require("./finance.helper");
-const { siteNow } = require("../../helpers/clock.helper");
+const { ok, fail, cents, dollars, insertIdOf, dayOf } = require("./finance.helper");
+const { siteNow, siteDayOf } = require("../../helpers/clock.helper");
 const { displayName } = require("../../helpers/log.helper");
 
 const reversal = id => "Reversal of transaction #" + id + ".";
-const adjustedDay = "CASE WHEN t.type = 'c' OR t.description LIKE 'Correction of transaction #%.' OR t.description LIKE 'Correction of transaction #%. %' THEN DATE(t.booking_date) ELSE DATE(t.created_date + INTERVAL CAST(COALESCE(NULLIF(t.user_time_zone,''),'0') AS SIGNED) MINUTE) END";
+/* A credit or a correction counts in the month of its visit day (booking_date); any other debit in the month it was written, on its own clock. */
+const periodColumns = "CASE WHEN t.type = 'c' OR t.description LIKE 'Correction of transaction #%.' OR t.description LIKE 'Correction of transaction #%. %' THEN 1 ELSE 0 END AS on_visit_day, DATE(t.created_date + INTERVAL CAST(COALESCE(NULLIF(t.user_time_zone,''),'0') AS SIGNED) MINUTE) AS debit_day";
+
+/**
+ * The day a host entry is counted on, which its reversal and replacement are dated with so they land in the same payout month.
+ * booking_date is a TIMESTAMP holding a real instant (the old site saved Sydney midnight), so a visit day is its Sydney
+ * day (BUG-3326); the day written back is stored as 00:00 UTC of that day, as the app stores one, which is the same Sydney day.
+ *
+ * @param {object} row - The entry, with on_visit_day and debit_day.
+ * @returns {string|null} "YYYY-MM-DD", or null when the entry has no readable date.
+ */
+const periodDayOf = (row) => (Number(row.on_visit_day) === 1 ? siteDayOf(row.booking_date) : dayOf(row.debit_day));
 
 /** Appends an opposing row and, for edits, a replacement under the shared host payout lock. */
 async function correct(id, body, actor) {
@@ -16,10 +27,11 @@ async function correct(id, body, actor) {
   return withNamedLocks(["wallet:host:" + host], "This host ledger is being updated. Try again.", () =>
     sequelize.transaction(async transaction => {
       const options = { transaction, replacements:{id,host} };
-      const [[row]] = await sequelize.query("SELECT t.*, " + adjustedDay + " AS period_day FROM dtm_transaction t WHERE t.id = :id AND t.userid = :host FOR UPDATE", options);
+      const [[row]] = await sequelize.query("SELECT t.*, " + periodColumns + " FROM dtm_transaction t WHERE t.id = :id AND t.userid = :host FOR UPDATE", options);
       if (!row) return fail(404,"not_found","That transaction does not exist.");
       if (String(row.is_paid) !== "0" || String(row.booking_id || "0") === "0") return fail(409,"paid_locked","Paid invoices and payout entries are locked.");
-      if (!row.period_day) return fail(409,"no_period","The payout period for this transaction could not be determined.");
+      const periodDay = periodDayOf(row);
+      if (!periodDay) return fail(409,"no_period","The payout period for this transaction could not be determined.");
       if (/^(?:Reversal of transaction|Debit of credit) #\d+\./.test(row.description || "")) return fail(409,"already_reversed","This is a reversal entry.");
       const params = { ...options, replacements:{id,host,code:row.booking_id,marker:reversal(id) + "%"} };
       const [[prior]] = await sequelize.query("SELECT id FROM dtm_transaction WHERE userid = :host AND booking_id = :code AND description LIKE :marker LIMIT 1",params);
@@ -35,7 +47,7 @@ async function correct(id, body, actor) {
       const append = async (type, amount, description, liability) => {
         balance += type === "c" ? amount : -amount;
         const result = await sequelize.query("INSERT INTO dtm_transaction (userid,booking_id,type,description,amount,liablities_amount,balance,is_paid,booking_date,created_date,user_time_zone) VALUES (:host,:code,:type,:description,:amount,:liability,:balance,'0',:date,UTC_TIMESTAMP(),:zone)",
-          { transaction, replacements:{host,code:row.booking_id,type,description,amount:dollars(amount),liability:dollars(liability),balance:dollars(balance),date:row.period_day,zone:row.user_time_zone ?? null} });
+          { transaction, replacements:{host,code:row.booking_id,type,description,amount:dollars(amount),liability:dollars(liability),balance:dollars(balance),date:periodDay,zone:row.user_time_zone ?? null} });
         const entry = insertIdOf(result);
         if (!entry) throw new Error("The transaction entry could not be identified.");
         return entry;

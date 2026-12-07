@@ -11,9 +11,9 @@ const spaceLogs = require("./spaces.logs");
 const editing = require("./spaces.edit");
 const calendar = require("./calendar/calendar.helper");
 const { SORTS } = require("./spaces.queries");
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+/* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
+   replaces the 26 Nov rule that kept them masked). An export stays masked: a downloaded file cannot expire. */
+const EXPORT_MASKED = false;
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
 const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
@@ -24,26 +24,16 @@ const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 const list = async (req, res) => {
   const q = req.validQuery;
   const paging = parseListQuery(q, { sortable: Object.keys(SORTS), defaultSort: "id", defaultOrder: "desc" });
-  const result = await helper.list(q, paging, LIST_MASKED);
-  return res.status(200).json({
-    success: "1",
-    message: "Spaces",
-    type: "space_list",
-    data: {
-      rows: result.rows,
-      total: result.total,
-      page: result.page,
-      per_page: result.perPage,
-      total_pages: Math.max(1, Math.ceil(result.total / result.perPage)),
-      identity_revealed: result.identity_revealed,
-      notice: result.notice,
-    },
+  const result = await helper.list(q, paging, revealed(req));
+  return response.list(res, "Spaces", "space_list", {
+    rows: result.rows, total: result.total, page: result.page, perPage: result.perPage,
+    identity_revealed: result.identity_revealed, identity_pending: result.identity_pending, notice: result.notice,
   });
 };
 
 // GET /export.csv
 const exportCsv = async (req, res) => {
-  const prepared = await helper.prepareExport(req.validQuery, LIST_MASKED);
+  const prepared = await helper.prepareExport(req.validQuery, EXPORT_MASKED);
   if (prepared.status !== "1") return answer(res, prepared);
   let closed = false;
   res.on("close", () => {
@@ -76,7 +66,7 @@ const mapConfig = (req, res) => {
 const newData = async (req, res) => answer(res, await editing.newData());
 
 // GET /new/owners
-const newOwners = async (req, res) => response.list(res, "Customers", "space_owner_options", await require("../coupons/coupons.helper").options("customers", req.validQuery, LIST_MASKED));
+const newOwners = async (req, res) => response.list(res, "Customers", "space_owner_options", await require("../coupons/coupons.helper").options("customers", req.validQuery, revealed(req)));
 
 // POST /
 const create = async (req, res) => { const result = await editing.create(req.validBody, actor(req)); return result.status === "1" ? response.success(res, result.message, result.type, result.data, 201) : answer(res, result); };
@@ -113,22 +103,24 @@ const deleteReview = async (req, res) =>
   answer(res, await reviews.deleteReview(req.validParams.id, req.validParams.reviewId, req.validBody, actor(req)));
 
 // GET /logs
-const logs = async (req, res) => answer(res, await spaceLogs.list(req.validQuery));
+const logs = async (req, res) => answer(res, await spaceLogs.list(req.validQuery, revealed(req)));
 
 // GET /:id/history
 const showHistory = async (req, res) =>
-  answer(res, await history.list(req.validParams.id, req.validQuery, LIST_MASKED));
+  answer(res, await history.list(req.validParams.id, req.validQuery, revealed(req)));
 
 // GET /:id/calendar
-const showCalendar = async (req, res) => answer(res, await calendar.get(req.validParams.id));
+const showCalendar = async (req, res) => answer(res, req.validQuery.view ? await calendar.view(req.validParams.id, req.validQuery) : await calendar.get(req.validParams.id));
+
+const calendarBlocks = async (req, res) => answer(res, await calendar.view(req.validParams.id, { ...req.validQuery, view: 'blocks' }, req.validBody));
 
 // GET /:id/calendar/bookings
 const calendarBookings = async (req, res) =>
-  answer(res, await require("./calendar/calendar.bookings").list(req.validParams.id, req.validQuery, LIST_MASKED));
+  answer(res, await require("./calendar/calendar.bookings").list(req.validParams.id, req.validQuery, revealed(req)));
 
 // GET /:id/calendar/month
 const calendarMonth = async (req, res) =>
-  answer(res, await require("./calendar/calendar.bookings").month(req.validParams.id, req.validQuery.month));
+  answer(res, await calendar.view(req.validParams.id, { view: 'month', month: req.validQuery.month }));
 
 // PUT /:id/calendar
 const saveCalendar = async (req, res) => answer(res, await calendar.save(req.validParams.id, req.body, actor(req)));
@@ -165,6 +157,7 @@ module.exports = {
   logs,
   showCalendar,
   calendarBookings,
+  calendarBlocks,
   calendarMonth,
   saveCalendar,
   setActive,

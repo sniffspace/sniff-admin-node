@@ -33,6 +33,7 @@ test("reviews use the associated space for their written time and preserve date-
 
 test("the UTC app history and Sydney old-site history display the same space time for the same event", async t => {
   t.mock.method(sequelize, "query", async sql => {
+    if (sql.includes("AS matching_total")) return [[{ matching_total: 1, id: 10, created_date: summerWall }]];
     if (sql.includes("FROM dtm_spaces")) return [[{ id: 5, space_id: 15, state: "WA" }]];
     if (sql.includes("COUNT(*)")) return [[{ n: 1 }]];
     if (sql.includes("FROM dtm_space_logs")) return [[{

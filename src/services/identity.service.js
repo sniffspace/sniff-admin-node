@@ -14,8 +14,8 @@
 // The session comes from the request (request-context.helper, set by requireAdmin), so no caller
 // passes a token around. Reads are one at a time and capped per call: if Laravel stops accepting
 // the token it emails the admin a new code, so the first such answer ends the window and stops -
-// never one email per person - and a list's worth of people (lists stay masked, owner decision)
-// is refused before any call.
+// never one email per person - and a list's worth of people is refused before any call: a list
+// reads through forList (kept per session, a few at a time - owner, 4 Dec 2026).
 const laravel = require("./laravel.service");
 const { createHash } = require("node:crypto");
 const { normaliseSearch } = require("../helpers/pagination.helper");
@@ -65,6 +65,123 @@ const readOne = async (s, customerId, bankId = null) => {
 };
 
 const ids = (list) => [...new Set((list || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+
+/* ---------------- lists and the filters' pickers (owner, 4 Dec 2026) ----------------
+   "Real details are shown" holds everywhere until the window ends - lists and the pickers too, not only a record's
+   own page - and a list must answer in milliseconds. The encryption service has no batch read: one getUserData per
+   person, about 125 ms each on live, and each rewrites a token row in a table without an index, so reads at once
+   queue on its lock - the lock the app's own reads wait on too. So, per signed-in session and its token:
+   - a person read in this window is kept and not asked for again in it; a record page's fresh read refreshes the
+     copy, an edit forgets the person in every session, and the window ending (Hide again, sign-out, a new code,
+     the clock) drops everything read in it;
+   - a list waits at most LIST_WAIT_MS for the people it has not seen and then answers, with the rest PENDING: their
+     reads carry on, and the screen asks again a moment later, answered from what is kept;
+   - at most READS_AT_ONCE reads run, the first of a token alone, so a token the service no longer takes costs one
+     emailed code - never one per person;
+   - the first failure ends the round; the next list request starts again with one read. */
+const { positiveInt } = require("../config/env");
+const LIST_WAIT_MS = positiveInt(process.env.ADMIN_IDENTITY_LIST_WAIT_MS, 300);
+const READS_AT_ONCE = positiveInt(process.env.ADMIN_IDENTITY_READS_AT_ONCE, 3);
+/* A page shows at most 100 rows of two people; anything beyond waits for the next request. */
+const QUEUE_MAX = 250;
+/* What one session keeps: thousands of people are a few hundred kilobytes; the oldest go first. */
+const KEPT_MAX = 5000;
+
+/** authId -> { token, people: Map<id, details|null>, queue: id[], reading: Set<id>, waiting: Map<id, {promise, resolve}>, proven, failed } */
+const kept = new Map();
+
+const detailsOf = (data) => ({ email: String(data.email || ""), lastname: String(data.lastname || ""), mobile: String(data.mobile || ""), gender: String(data.gender || ""), unreadable: false });
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+
+/** Lets go of whoever waits for this person (read, unknown, or no longer being read). */
+const release = (k, id) => {
+  const w = k.waiting.get(id);
+  if (w) {
+    k.waiting.delete(id);
+    w.resolve();
+  }
+};
+
+/** Stops a round: nothing queued is read, and every waiting list answers now. */
+const endRound = (k) => {
+  k.queue.length = 0;
+  for (const id of [...k.waiting.keys()]) if (!k.reading.has(id)) release(k, id);
+};
+
+/** Drops what every ended window kept (its token gone or replaced) - so no decrypted detail outlives its window. */
+const sweep = () => {
+  for (const [authId, k] of kept) {
+    const cred = access.credentials(authId);
+    if (!cred || cred.token !== k.token) {
+      kept.delete(authId);
+      k.people.clear();
+      endRound(k);
+      for (const id of [...k.waiting.keys()]) release(k, id);
+    }
+  }
+};
+/* A window that ends with nobody looking is still forgotten within a minute. */
+setInterval(sweep, 60_000).unref();
+
+/** This session's kept people, made new for a new token. */
+const keptFor = (s) => {
+  sweep();
+  let k = kept.get(s.authId);
+  if (!k) {
+    k = { token: s.token, people: new Map(), queue: [], reading: new Set(), waiting: new Map(), proven: false, failed: null };
+    kept.set(s.authId, k);
+  }
+  return k;
+};
+
+/** Keeps one person's read (null = the service does not know them), newest last. */
+const remember = (k, id, data) => {
+  k.people.delete(id);
+  k.people.set(id, data ? detailsOf(data) : null);
+  while (k.people.size > KEPT_MAX) k.people.delete(k.people.keys().next().value);
+};
+
+/** Starts reads from the queue while the round allows: one until a read succeeds, then READS_AT_ONCE. */
+const pump = (s, k) => {
+  while (!k.failed && k.queue.length && k.reading.size < (k.proven ? READS_AT_ONCE : 1)) {
+    const id = k.queue.shift();
+    if (k.people.has(id) || k.reading.has(id)) continue;
+    k.reading.add(id);
+    readOne(s, id)
+      .catch(() => ({ ok: false, reason: "unavailable" }))
+      .then((r) => {
+        k.reading.delete(id);
+        /* The window ended while this read was out: keep nothing from it. */
+        if (kept.get(s.authId) !== k) return release(k, id);
+        if (r.ok) {
+          k.proven = true;
+          remember(k, id, r.data);
+        } else {
+          k.failed = r.reason || "unavailable";
+          endRound(k);
+        }
+        release(k, id);
+        pump(s, k);
+      });
+  }
+};
+
+/** Waits for the promises, but never longer than ms. */
+const settleWithin = async (promises, ms) => {
+  if (!promises.length) return;
+  let timer;
+  await Promise.race([Promise.all(promises), new Promise((resolve) => {
+    timer = setTimeout(resolve, ms);
+  })]);
+  clearTimeout(timer);
+};
 
 /* A number typed with spaces, brackets or the other prefix is the same mobile: searchuser only
    matches the exact stored text, so the usual spellings are each asked for. */
@@ -158,16 +275,73 @@ const identity = {
     const s = session();
     if (!s) return { ok: false, reason: "locked" };
     if (wanted.length > MAX_READS) {
-      console.error(`[identity] ${wanted.length} people asked for at once (at most ${MAX_READS}); a list must stay masked`);
+      console.error(`[identity] ${wanted.length} people asked for at once (at most ${MAX_READS}); a list reads through forList`);
       return { ok: false, reason: "too_many" };
     }
     const byId = new Map();
     for (const id of wanted) {
       const r = await readOne(s, id);
       if (!r.ok) return { ok: false, reason: r.reason };
-      if (r.data) byId.set(id, { email: String(r.data.email || ""), lastname: String(r.data.lastname || ""), mobile: String(r.data.mobile || ""), gender: String(r.data.gender || ""), unreadable: false });
+      /* A record page always reads afresh; what it read also refreshes this session's list copy. */
+      remember(keptFor(s), id, r.data);
+      if (r.data) byId.set(id, detailsOf(r.data));
     }
     return { ok: true, byId };
+  },
+
+  /**
+   * Real details for a list's or a picker's people, for a session that has entered its access code: the people
+   * already read in this window at once, the others read a few at a time behind the answer (see "lists and the
+   * filters' pickers" above).
+   *
+   * @param {number[]} list - The people on the page (repeats and blanks are ignored).
+   * @param {{waitMs?: number}} [options] - How long to wait for people not read yet (default ADMIN_IDENTITY_LIST_WAIT_MS, 300).
+   * @returns {Promise<{ok: true, byId: Map<number, object>, pending: Set<number>, unavailable?: string} | {ok: false, reason: string}>}
+   *   byId: the people read (one the service does not know is in neither set); pending: still being read - ask again
+   *   shortly; unavailable: why the rest could not be read this time (they are in neither set). ok false: nothing
+   *   could be read - "locked" without the code.
+   */
+  async forList(list, { waitMs = LIST_WAIT_MS } = {}) {
+    const wanted = ids(list);
+    if (!wanted.length) return { ok: true, byId: new Map(), pending: new Set() };
+    if (!available()) return { ok: false, reason: "not_configured" };
+    const s = session();
+    if (!s) return { ok: false, reason: "locked" };
+    const k = keptFor(s);
+    /* A round that failed is tried again by the next request, one read first. */
+    if (k.failed && !k.reading.size) Object.assign(k, { failed: null, proven: false });
+    const missing = wanted.filter((id) => !k.people.has(id));
+    if (missing.length && !k.failed) {
+      for (const id of missing) if (!k.waiting.has(id)) k.waiting.set(id, deferred());
+      /* This page's people go first: an admin paging on does not wait behind the page left. */
+      const queued = [...missing.filter((id) => !k.reading.has(id)), ...k.queue.filter((id) => !missing.includes(id))];
+      k.queue = queued.slice(0, QUEUE_MAX);
+      for (const id of queued.slice(QUEUE_MAX)) release(k, id);
+      pump(s, k);
+      await settleWithin(missing.map((id) => k.waiting.get(id)).filter(Boolean).map((w) => w.promise), waitMs);
+    }
+    if (kept.get(s.authId) !== k) return { ok: false, reason: "access_ended" };
+    const byId = new Map();
+    const pending = new Set();
+    for (const id of wanted) {
+      if (k.people.has(id)) {
+        const d = k.people.get(id);
+        if (d) byId.set(id, d);
+      } else if (!k.failed) pending.add(id);
+    }
+    if (k.failed && !byId.size) return { ok: false, reason: k.failed };
+    return k.failed ? { ok: true, byId, pending, unavailable: k.failed } : { ok: true, byId, pending };
+  },
+
+  /** Forgets one person in every session's list copy (their details were just changed). */
+  forgetPerson(id) {
+    for (const k of kept.values()) k.people.delete(Number(id));
+  },
+
+  /** Tests only: forgets every session's list copy. */
+  _forgetAll() {
+    for (const k of kept.values()) endRound(k);
+    kept.clear();
   },
 
   /**
@@ -328,8 +502,10 @@ const identity = {
     for (const c of columns) next[c] = String(values[c] ?? "");
     const saved = await laravel.updateUserProfile({ adminId: s.adminId, token: s.token, customerId: Number(id), firstname: next.firstname, lastname: next.lastname, mobile: next.mobile, gender: next.gender, password });
     if (saved.result === "saved") {
-      /* A surname, email or mobile just changed, so which ids a search term matches changed too. */
+      /* A surname, email or mobile just changed, so which ids a search term matches changed too - and every list
+         copy of this person is out of date. */
       searchCache.clear();
+      identity.forgetPerson(id);
       return { ok: true, rows: 1, previous, columns };
     }
     if (saved.result === "access_expired") {
@@ -350,7 +526,10 @@ const identity = {
     }
     const p = written.previous;
     const back = await laravel.updateUserProfile({ adminId: s.adminId, token: s.token, customerId: p.id, firstname: p.firstname, lastname: p.lastname, mobile: p.mobile, gender: p.gender });
-    if (back.result === "saved") return true;
+    if (back.result === "saved") {
+      identity.forgetPerson(p.id);
+      return true;
+    }
     console.error(`[identity] putting the previous values back FAILED for ${p.id}: ${back.result}`);
     return false;
   },

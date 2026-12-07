@@ -54,10 +54,14 @@ test('chat search checks real identity while names stay masked until reveal', as
   const query = sequelize.query;
   const search = identity.search;
   const lookup = identity.lookup;
+  const forList = identity.forList;
   const calls = [];
+  const listReads = [];
   try {
     identity.search = async () => ({ ok: true, ids: [44] });
-    identity.lookup = async () => ({ ok: true, byId: new Map([[44, { lastname: 'Real' }]]) });
+    identity.lookup = async () => { throw new Error('a list never uses the read of a record page'); };
+    /* After the code the list reads its people through identity.forList (owner, 4 Dec 2026). */
+    identity.forList = async (ids) => { listReads.push(ids); return { ok: true, byId: new Map([[44, { lastname: 'Real' }]]), pending: new Set() }; };
     sequelize.query = async (sql, options) => {
       calls.push({ sql, options });
       if (sql.includes('COUNT(*) AS total FROM')) return [[{ total: 1 }]];
@@ -71,9 +75,13 @@ test('chat search checks real identity while names stay masked until reveal', as
     assert.match(calls[0].sql, /GROUP BY dog_owner_id, space_owner_id/);
     assert.match(calls[0].sql, /c\.guest_id IN \(:identity0\)/);
     assert.deepEqual(calls[0].options.replacements.identity0, [44]);
+    assert.equal(listReads.length, 0, 'nothing is read before the code');
     const shown = await chat.list({ search: 'Real' }, paging, true);
     assert.equal(shown.rows[0].guest.name, 'Kim Real');
-  } finally { sequelize.query = query; identity.search = search; identity.lookup = lookup; }
+    assert.deepEqual(listReads, [[44, 55]]);
+    assert.equal(shown.identity_revealed, true);
+    assert.equal(shown.identity_pending, 0);
+  } finally { sequelize.query = query; identity.search = search; identity.lookup = lookup; identity.forList = forList; }
 });
 
 test('guest and host selector options search only chat participants and remain masked', async () => {

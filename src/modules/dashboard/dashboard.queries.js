@@ -26,6 +26,7 @@
 // Dates are calendar days: "today" is the site's day (Sydney); booking_date is the visit's own day.
 const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
+const { containsPattern } = require('../../helpers/search.helper');
 const { customerRollIds, customerSql, notDeletedSql } = require("../../helpers/customer-rule.helper");
 
 const timeoutMs = () => positiveInt(process.env.DASHBOARD_QUERY_TIMEOUT_MS, 8000);
@@ -45,7 +46,7 @@ const stateClause = (stateSpellings, alias = "s") =>
 
 /** A booking count on one status and a date range, through the (status, date) index. */
 const bookingCount = async ({ status, from = null, to = null, stateSpellings }) => {
-  const where = ["b.booking_status = :status", "b.is_deleted = 0"];
+  const where = ["b.booking_status = :status", "COALESCE(b.is_deleted, 0) = 0"];
   if (from) where.push("b.booking_date >= :from");
   if (to) where.push("b.booking_date < :to");
   const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
@@ -121,7 +122,7 @@ const queries = {
       `SELECT grouped.space_id, COALESCE(NULLIF(s.name, ''), grouped.booked_name) AS name, grouped.visits
          FROM (SELECT b.space_id, MAX(NULLIF(b.space_name, '')) AS booked_name, COUNT(*) AS visits
                  FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
-                WHERE b.booking_status = '4' AND b.is_deleted = 0 AND b.space_id > 0
+                WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.space_id > 0
                   AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
                 GROUP BY b.space_id ORDER BY visits DESC, b.space_id LIMIT 5) grouped
          LEFT JOIN dtm_spaces s ON s.id = grouped.space_id
@@ -131,15 +132,31 @@ const queries = {
     return rows.map(row => ({ id: Number(row.space_id), label: row.name || 'Space #' + row.space_id, count: Number(row.visits) }));
   },
 
+  /** Counts current listings in each locality for the dashboard's suburb overview. */
+  async activityByPlace({ stateSpellings }) {
+    return select(`SELECT s.suburb, s.state, s.postcode, COUNT(*) AS spaces FROM dtm_spaces s
+      WHERE s.is_deleted IS NULL${stateClause(stateSpellings)} GROUP BY s.suburb, s.state, s.postcode`, { stateSpellings });
+  },
+
+  /** Looks up public locality coordinates in one indexed read for the postcodes in the result. */
+  async postcodes(codes, suburbs = []) {
+    if (!codes.length && !suburbs.length) return [];
+    const predicates = [];
+    if (codes.length) predicates.push('postcode IN (:codes)');
+    if (suburbs.length) predicates.push('location IN (:suburbs)');
+    return select(`SELECT id, postcode, location, state, latitude, longitude FROM dtm_postcode
+                    WHERE ${predicates.join(' OR ')} ORDER BY id`, { codes, suburbs });
+  },
+
   /** Completed-booking money between two calendar days [from, to). */
   async money({ from, to, stateSpellings }) {
     const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
     const [row] = await select(
       `SELECT COUNT(*) AS bookings,
               ROUND(COALESCE(SUM(b.sniffspace_fee), 0) * 100) AS commission_cents,
-              ROUND(COALESCE(SUM(b.total_price) - SUM(b.service_fee), 0) * 100) AS sales_cents
+              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents
          FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
-        WHERE b.booking_status = '4' AND b.is_deleted = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}`,
+        WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}`,
       { from, to, stateSpellings },
     );
     return { bookings: n(row.bookings), commission_cents: n(row.commission_cents), sales_cents: n(row.sales_cents) };
@@ -149,13 +166,13 @@ const queries = {
   async incomeByMonth({ from, to, stateSpellings }) {
     const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
     return select(
-      `SELECT MONTH(b.booking_date) AS month,
+      `SELECT YEAR(b.booking_date) AS year, MONTH(b.booking_date) AS month,
               COUNT(*) AS bookings,
               ROUND(COALESCE(SUM(b.sniffspace_fee), 0) * 100) AS commission_cents,
-              ROUND(COALESCE(SUM(b.total_price) - SUM(b.service_fee), 0) * 100) AS sales_cents
+              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents
          FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
-        WHERE b.booking_status = '4' AND b.is_deleted = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
-        GROUP BY MONTH(b.booking_date)`,
+        WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
+        GROUP BY YEAR(b.booking_date), MONTH(b.booking_date)`,
       { from, to, stateSpellings },
     );
   },
@@ -164,13 +181,57 @@ const queries = {
    *  present on live) are skipped, or the year selector would start at year 0. */
   async incomeYears() {
     const [first] = await select(
-      "SELECT YEAR(b.booking_date) AS y FROM dtm_booking b FORCE INDEX (idx_booking_status_date) WHERE b.booking_status = '4' AND b.booking_date >= '2000-01-01' ORDER BY b.booking_status, b.booking_date ASC LIMIT 1",
+      "SELECT YEAR(b.booking_date) AS y FROM dtm_booking b FORCE INDEX (idx_booking_status_date) WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= '2000-01-01' ORDER BY b.booking_status, b.booking_date ASC LIMIT 1",
     );
     const [last] = await select(
-      "SELECT YEAR(b.booking_date) AS y FROM dtm_booking b FORCE INDEX (idx_booking_status_date) WHERE b.booking_status = '4' AND b.booking_date >= '2000-01-01' ORDER BY b.booking_status DESC, b.booking_date DESC LIMIT 1",
+      "SELECT YEAR(b.booking_date) AS y FROM dtm_booking b FORCE INDEX (idx_booking_status_date) WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= '2000-01-01' ORDER BY b.booking_status DESC, b.booking_date DESC LIMIT 1",
     );
     return { first: first ? n(first.y) : null, last: last ? n(last.y) : null };
   },
+};
+
+/**
+ * Matches names, localities, postcodes and public space references with the same bound search value.
+ *
+ * @param {string} search - The trimmed search text.
+ * @returns {string} The optional SQL predicate.
+ */
+function mapSearch(search) {
+  return search ? ' AND (s.name LIKE :search OR s.suburb LIKE :search OR s.state LIKE :search OR s.postcode LIKE :search OR s.space_id LIKE :search)' : '';
+}
+
+/**
+ * Reads the saved coordinates of each matching listing.
+ *
+ * @param {object} options - The selected state spellings and optional search text.
+ * @returns {Promise<object[]>} One row per space, including spaces without a location.
+ */
+queries.mapSites = async ({ stateSpellings, search }) => select(
+  `SELECT s.id AS site_id, s.name, s.suburb, s.state, s.postcode, s.latitude, s.longitude, 1 AS count
+     FROM dtm_spaces s WHERE s.is_deleted IS NULL${stateClause(stateSpellings)}${mapSearch(search)} ORDER BY s.id`,
+  { stateSpellings, search: containsPattern(search || '') },
+);
+
+/**
+ * Counts and pages listings in the selected state, search and location.
+ *
+ * @param {object} options - Validated filters, authorised address access and pagination.
+ * @returns {Promise<object>} The exact total, effective page and its records.
+ */
+queries.mapRecords = async ({ stateSpellings, ids, unlocated, search, revealed, page, perPage }) => {
+  const params = { stateSpellings, ids, search: containsPattern(search || '') };
+  const where = ['s.is_deleted IS NULL'];
+  if (ids) where.push('s.id IN (:ids)');
+  if (unlocated) where.push('(s.latitude IS NULL OR s.longitude IS NULL OR s.latitude=0 OR s.longitude=0 OR ABS(s.latitude)>90 OR ABS(s.longitude)>180)');
+  const filtered = ' FROM dtm_spaces s WHERE ' + where.join(' AND ') + stateClause(stateSpellings) + mapSearch(search);
+  const [{ total }] = await select('SELECT COUNT(*) AS total' + filtered, params);
+  const effective = Math.min(page, Math.max(1, Math.ceil(Number(total) / perPage)));
+  if (!Number(total)) return { rows: [], total: 0, page: effective };
+  const address = revealed ? 's.address AS street,s.flatNumber,s.streetNumber,s.streetName,s.streetType' : 'NULL AS street';
+  const rows = await select(`SELECT s.id AS record_id,s.space_id AS reference,s.isdraft,s.isactive,s.id AS site_id,
+    s.name,s.suburb,s.state,s.postcode,${address}${filtered} ORDER BY s.id DESC LIMIT :limit OFFSET :offset`,
+  { ...params, limit: perPage, offset: (effective - 1) * perPage });
+  return { rows, total: Number(total), page: effective };
 };
 
 module.exports = queries;

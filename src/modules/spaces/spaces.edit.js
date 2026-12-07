@@ -104,17 +104,9 @@ const REQUIRED_WHEN_PUBLISHED = Object.freeze({
   timeperbooking: "the max time per single booking",
 });
 
-const parse = (value, fallback) => {
-  if (value === null || value === undefined || value === "") return fallback;
-  if (typeof value === "object") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-};
-const idList = (value) => (Array.isArray(value) ? value : parse(value, [])).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
-const urlList = (value) => (Array.isArray(value) ? value : parse(value, [])).filter((u) => typeof u === "string" && u.trim());
+const { storedList, idList } = require('./spaces.stored');
+const urlList = value => storedList(value).filter(url => typeof url === 'string' && url.trim());
+const ruleList = value => storedList(value).filter(rule => typeof rule === 'string' && rule.trim());
 const numberOrNull = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
 const sameNumber = (a, b) => (a === null || a === undefined || a === "" ? null : Number(a)) === (b === null || b === undefined || b === "" ? null : Number(b));
 
@@ -170,7 +162,7 @@ const formOf = (s) => ({
   activities: idList(s.activities),
   amenities: idList(s.amenities),
   thingstoconsider: idList(s.thingstoconsider),
-  space_rules: (Array.isArray(parse(s.space_rules, [])) ? parse(s.space_rules, []) : []).map((r) => String(r)).filter((r) => r.trim()),
+  space_rules: ruleList(s.space_rules),
   propertyotherpets: flagOf(s.propertyotherpets),
   propertyotherpetsvisibility: flagOf(s.propertyotherpetsvisibility),
   propertyotherpetsdetails: s.propertyotherpetsdetails || "",
@@ -362,8 +354,8 @@ const diff = (s, next) => {
   for (const f of [...TEXT_COLUMNS, "dogsize", "dog_size"]) if (f in next && String(next[f] ?? "") !== String(s[f] ?? "")) out[f] = next[f];
   for (const f of [...NUMBER_COLUMNS, ...FLAG_COLUMNS]) if (f in next && !sameNumber(next[f], s[f])) out[f] = next[f];
   for (const f of ID_COLUMNS) if (JSON.stringify(next[f]) !== JSON.stringify(idList(s[f]).map(String))) out[f] = next[f];
-  const storedRules = parse(s.space_rules, []);
-  if (JSON.stringify(next.space_rules) !== JSON.stringify(Array.isArray(storedRules) ? storedRules : [])) out.space_rules = next.space_rules;
+  const storedRules = ruleList(s.space_rules);
+  if (JSON.stringify(next.space_rules) !== JSON.stringify(storedRules)) out.space_rules = next.space_rules;
   return out;
 };
 

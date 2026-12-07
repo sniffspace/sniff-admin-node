@@ -1,5 +1,6 @@
 const { sequelize } = require('../../bootstrap/database');
 const { identity } = require('../../services/identity.service');
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require('../../helpers/list-identity.helper');
 const { withNamedLock } = require('../../helpers/lock.helper');
 const { dayStartUtc, SITE_ZONE } = require('../../helpers/clock.helper');
 const { spaceTime } = require('../../helpers/space-time.helper');
@@ -12,9 +13,12 @@ const fail = (code, type, message) => ({ status: '0', code, type, message });
 const select = async (sql, replacements = {}, transaction) => (await sequelize.query(sql, { replacements, ...(transaction ? { transaction } : {}) }))[0];
 const like = (value) => `%${String(value).replace(/[\\%_]/g, '\\$&')}%`;
 const sortColumns = Object.freeze({ id: 'c.id', last_activity: 'last_message_id', started_at: 'c.started_at', guest_name: 'guest.firstname', host_name: 'host.firstname', message_count: 'message_count', space_name: 'space.name' });
+// An administrator sees the pair as active while either participant still has an active linked thread.
+const bothArchived = (prefix = '') => `CASE WHEN COALESCE(${prefix}archive_dog_owner, 0) = 0 AND COALESCE(${prefix}archive_space_owner, 0) = 0
+  THEN CASE WHEN COALESCE(${prefix}archive, 0) <> 0 THEN 1 ELSE 0 END WHEN ${prefix}archive_dog_owner = 1 AND ${prefix}archive_space_owner = 1 THEN 1 ELSE 0 END`;
 const pairFrom = `(SELECT MIN(id) AS id, dog_owner_id AS guest_id, space_owner_id AS host_id,
   MAX(last_chat_date) AS last_activity, MIN(on_date) AS started_at,
-  MAX(status) AS status, MAX(COALESCE(archive, 0)) AS archived, COUNT(*) AS thread_count,
+  MAX(status) AS status, MIN(${bothArchived()}) AS archived, COUNT(*) AS thread_count,
   CASE WHEN COUNT(NULLIF(space_id, 0)) = COUNT(*) AND MIN(space_id) = MAX(space_id) THEN MAX(space_id) END AS common_space_id
   FROM dtm_chat_master GROUP BY dog_owner_id, space_owner_id) c
   LEFT JOIN dtm_user guest ON guest.id = c.guest_id
@@ -112,11 +116,18 @@ function parsePayload(value) {
 }
 
 const person = (id, first, maskedLast, lookup, revealed) => {
+  /* A list's read (identity.forList, owner 4 Dec 2026): someone still being read - or everyone, when the sign-in
+     service cannot be read - keeps the masked surname, marked "pending" while it is read. */
+  if (revealed && lookup?.list && !showsReal(revealed, lookup, id)) {
+    return { id: Number(id) || null, name: [first, maskedLast].filter(Boolean).join(' ') || `Customer ${id}`, identity: isPending(revealed, lookup, id) ? 'pending' : 'masked' };
+  }
   const real = revealed && lookup?.ok ? lookup.byId.get(Number(id)) : null;
   return { id: Number(id) || null, name: [first, revealed ? real?.lastname : maskedLast].filter(Boolean).join(' ') || `Customer ${id}`,
     identity: revealed ? (lookup?.ok ? (real ? 'revealed' : 'missing') : 'unavailable') : 'masked' };
 };
 const personLookup = (rows, revealed) => revealed ? identity.lookup(rows.flatMap((r) => [r.guest_id, r.host_id]).filter(Boolean), { exact: true }) : null;
+/** The conversation list's people after the access code, read as a list's are; tagged so person() knows it is a list. */
+const listLookup = async (rows, revealed) => (revealed ? { ...(await identity.forList(rows.flatMap((r) => [r.guest_id, r.host_id]).filter(Boolean))), list: true } : null);
 const shapeConversation = (row, lookup, revealed, bookings) => ({
   id: Number(row.id), guest_name: person(row.guest_id, row.guest_firstname, row.guest_lastname, lookup, revealed).name,
   host_name: person(row.host_id, row.host_firstname, row.host_lastname, lookup, revealed).name,
@@ -125,31 +136,39 @@ const shapeConversation = (row, lookup, revealed, bookings) => ({
   last_activity: row.last_activity || null, started_at: row.started_at || null,
   status: String(row.status ?? '0'), archived: Number(row.archived) === 1,
   thread_count: Number(row.thread_count || 0), message_count: Number(row.message_count || 0),
-  booking_number: bookings.get(Number(row.booking_ref))?.number || '',
-  booking_row_id: bookings.get(Number(row.booking_ref))?.row_id || null,
-  space_name: row.space_name || bookings.get(Number(row.booking_ref))?.space_name || '',
+  booking_number: bookings.get(bookingKey(row.booking_ref, row.guest_id, row.host_id))?.number || '',
+  booking_row_id: bookings.get(bookingKey(row.booking_ref, row.guest_id, row.host_id))?.row_id || null,
+  space_name: row.space_name || bookings.get(bookingKey(row.booking_ref, row.guest_id, row.host_id))?.space_name || '',
   space_id: Number(row.space_id) || null,
   preview: row.last_message_text === null || row.last_message_text === undefined ? ''
     : parsePayload(row.last_message_text).deleted_at ? 'This message was deleted'
       : parsePayload(row.last_message_text).text || (parsePayload(row.last_message_text).image ? 'Photo' : ''),
 });
 
+/** Identifies a booking reference within the participants' conversation. */
+const bookingKey = (ref, guest, host) => `${ref}:${guest}:${host}`;
+
+/** Resolves primary row IDs first, then matches legacy public references to the correct participants. */
 async function bookingLabels(rows) {
-  const refs = [...new Set(rows.map((row) => Number(row.booking_ref ?? row.booking_id)).filter((id) => Number.isInteger(id) && id > 0))];
+  const refs = [...new Set(rows.map(row => Number(row.booking_ref ?? row.booking_id)).filter(id => Number.isInteger(id) && id > 0))];
   const result = new Map();
   if (!refs.length) return result;
   const primary = await select('SELECT id, booking_id, user_id, space_owner_id, space_name FROM dtm_booking WHERE id IN (:refs)', { refs });
-  for (const row of primary) result.set(Number(row.id), { number: String(row.booking_id || row.id), row_id: Number(row.id), space_name: row.space_name || '' });
-  const missing = refs.filter((ref) => !result.has(ref));
-  if (missing.length) {
-    const legacy = await select('SELECT id, booking_id, user_id, space_owner_id, space_name FROM dtm_booking WHERE booking_id IN (:codes) ORDER BY id DESC', { codes: missing.map(String) });
-    for (const wanted of rows) {
-      const ref = Number(wanted.booking_ref ?? wanted.booking_id);
-      if (!missing.includes(ref) || result.has(ref)) continue;
-      const match = legacy.find((row) => String(row.booking_id) === String(ref)
-        && Number(row.user_id) === Number(wanted.guest_id) && Number(row.space_owner_id) === Number(wanted.host_id));
-      if (match) result.set(ref, { number: String(match.booking_id), row_id: Number(match.id), space_name: match.space_name || '' });
+  const byId = new Map(primary.map(row => [Number(row.id), row]));
+  const codes = refs.filter(ref => !byId.has(ref)).map(String);
+  const byParticipants = new Map();
+  if (codes.length) {
+    const legacy = await select('SELECT id, booking_id, user_id, space_owner_id, space_name FROM dtm_booking WHERE booking_id IN (:codes) ORDER BY id DESC', { codes });
+    for (const row of legacy) {
+      const key = bookingKey(row.booking_id, row.user_id, row.space_owner_id);
+      if (!byParticipants.has(key)) byParticipants.set(key, row);
     }
+  }
+  for (const wanted of rows) {
+    const ref = Number(wanted.booking_ref ?? wanted.booking_id);
+    const key = bookingKey(ref, wanted.guest_id, wanted.host_id);
+    const row = byId.get(ref) || byParticipants.get(key);
+    if (row) result.set(key, { number: String(row.booking_id || row.id), row_id: Number(row.id), space_name: row.space_name || '' });
   }
   return result;
 }
@@ -159,7 +178,6 @@ async function list(q, paging, revealed = false) {
   const params = {};
   for (const key of ['guest_id', 'host_id']) if (q[key]) { where.push(`c.${key} = :${key}`); params[key] = q[key]; }
   if (q.status !== undefined) { where.push('c.status = :status'); params.status = q.status; }
-  if (q.archived) where.push(`c.archived ${q.archived === 'yes' ? '=' : '<>'} 0`);
   if (q.activity_from) { where.push('c.last_activity >= :activity_from'); params.activity_from = q.activity_from; }
   if (q.activity_to) { where.push('c.last_activity < DATE_ADD(:activity_to, INTERVAL 1 DAY)'); params.activity_to = q.activity_to; }
   if (q.booking_id) { where.push(`EXISTS (SELECT 1 FROM dtm_chat_master x JOIN dtm_booking target ON target.id = :booking_id
@@ -181,8 +199,15 @@ async function list(q, paging, revealed = false) {
     if (!found.ok) notice = 'Identity search is temporarily unavailable. Other conversation fields still work.';
     where.push(`(${clauses.join(' OR ')})`);
   }
-  const condition = where.join(' AND ');
-  const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total FROM ${pairFrom} WHERE ${condition}`, { replacements: params });
+  const filters = where.join(' AND ');
+  const condition = q.archived ? `${filters} AND c.archived ${q.archived === 'yes' ? '<>' : '='} 0` : filters;
+  const [[count]] = await sequelize.query(`SELECT SUM(c.archived = 0) AS active_count, SUM(c.archived <> 0) AS archive_count,
+    COUNT(*) AS total FROM ${pairFrom} WHERE ${filters}`, { replacements: params });
+  const tabs = [
+    { value: 'no', label: 'Active', count: Number(count.active_count || 0) },
+    { value: 'yes', label: 'Archive', count: Number(count.archive_count || 0) },
+  ];
+  const total = q.archived ? tabs.find(tab => tab.value === q.archived).count : Number(count.total);
   const sort = sortColumns[paging.sort] || sortColumns.last_activity;
   const order = paging.order === 'asc' ? 'ASC' : 'DESC';
   const rows = await select(`SELECT c.*, guest.firstname AS guest_firstname, guest.lastname AS guest_lastname,
@@ -192,13 +217,14 @@ async function list(q, paging, revealed = false) {
     FROM ${pairFrom} LEFT JOIN dtm_spaces space ON space.id = ${latestSpaceId}
     WHERE ${condition} ORDER BY ${sort} ${order}, c.id ${order} LIMIT :limit OFFSET :offset`,
   { ...params, limit: paging.limit, offset: paging.offset });
-  const events = rows.flatMap(row => {
+  const events = q.include_space_time === false ? [] : rows.flatMap(row => {
     const context = { guest: row.guest_id, host: row.host_id, space: row.common_space_id ? row : null };
     return [{ ...context, at: row.last_activity, source: 'sydney' }, { ...context, at: row.started_at, source: 'utc' }];
   });
-  const [lookup, bookings, times] = await Promise.all([personLookup(rows, revealed), bookingLabels(rows), eventSpaceTimes(events)]);
+  const [lookup, bookings, times] = await Promise.all([listLookup(rows, revealed), bookingLabels(rows), eventSpaceTimes(events)]);
   return { rows: rows.map((r, i) => ({ ...shapeConversation(r, lookup, revealed, bookings),
-    last_space_time: times[i * 2], started_space_time: times[i * 2 + 1] })), total: Number(count.total), page: paging.page, perPage: paging.perPage, notice };
+    last_space_time: times[i * 2] ?? null, started_space_time: times[i * 2 + 1] ?? null })), total, tabs, selected_archive: q.archived || null, page: paging.page, perPage: paging.perPage,
+    ...listIdentity(revealed, lookup), notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(' ') || null };
 }
 
 async function participantOptions(kind, q, revealed = false) {
@@ -221,10 +247,12 @@ async function participantOptions(kind, q, revealed = false) {
   const condition = where.join(' AND ');
   const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total FROM dtm_user u WHERE ${condition}`, { replacements: params });
   const rows = await select(`SELECT u.id, u.firstname, u.lastname, u.email FROM dtm_user u WHERE ${condition} ORDER BY u.firstname, u.id LIMIT :limit OFFSET :offset`, params);
-  const lookup = revealed ? await identity.lookup(rows.map((row) => row.id), { exact: true }) : null;
-  return { rows: rows.map((row) => { const real = lookup?.ok ? lookup.byId.get(Number(row.id)) : null;
-    return { id: Number(row.id), label: [row.firstname, revealed ? real?.lastname : row.lastname].filter(Boolean).join(' ') || `Customer #${row.id}`,
-      detail: revealed ? real?.email || '' : row.email || '' }; }), total: Number(count.total), page, perPage, notice };
+  /* After the access code the picker shows real surnames and emails too (owner, 4 Dec 2026), read as a list's are. */
+  const lookup = revealed ? await identity.forList(rows.map((row) => row.id)) : null;
+  return { rows: rows.map((row) => { const shown = showsReal(revealed, lookup, row.id); const real = shown ? lookup.byId.get(Number(row.id)) : null;
+    return { id: Number(row.id), label: [row.firstname, shown ? real?.lastname : row.lastname].filter(Boolean).join(' ') || `Customer #${row.id}`,
+      detail: shown ? real?.email || '' : row.email || '' }; }), total: Number(count.total), page, perPage,
+    notice: [notice, listIdentityNotice(revealed, lookup)].filter(Boolean).join(' ') || null, ...listIdentity(revealed, lookup) };
 }
 
 async function spaceOptions(q) {
@@ -267,10 +295,11 @@ async function bookingOptions(q) {
     total: Number(count.total), page, perPage };
 }
 
-async function pair(id) {
+async function pair(id, includeMasters = true) {
   const [anchor] = await select('SELECT id, dog_owner_id, space_owner_id FROM dtm_chat_master WHERE id = :id LIMIT 1', { id });
   if (!anchor) return null;
-  const rows = await select(`SELECT m.id, m.booking_id, m.space_id, m.status, m.archive, m.on_date, m.last_chat_date,
+  if (!includeMasters) return { id: Number(anchor.id), guest_id: Number(anchor.dog_owner_id), host_id: Number(anchor.space_owner_id), masters: [] };
+  const rows = await select(`SELECT m.id, m.booking_id, m.space_id, m.status, ${bothArchived("m.")} AS archive, m.on_date, m.last_chat_date,
     s.name AS space_name, s.state, s.latitude, s.longitude, host.usertimezone AS hostUserTimeZone FROM dtm_chat_master m
     LEFT JOIN dtm_spaces s ON s.id = m.space_id LEFT JOIN dtm_user host ON host.id = m.space_owner_id
     WHERE m.dog_owner_id <=> :guest_id AND m.space_owner_id <=> :host_id ORDER BY m.id`,
@@ -286,14 +315,14 @@ async function one(id, revealed = false) {
   const [lookup, bookings] = await Promise.all([personLookup([found], revealed), bookingLabels(found.masters.map((master) => ({ ...master, guest_id: found.guest_id, host_id: found.host_id })))]);
   const latestBooking = [...found.masters].reverse().find((master) => Number(master.booking_id) > 0);
   const latestSpace = [...found.masters].reverse().find((master) => Number(master.space_id) > 0);
-  const booking = bookings.get(Number(latestBooking?.booking_id));
+  const booking = bookings.get(bookingKey(latestBooking?.booking_id, found.guest_id, found.host_id));
   return ok('Conversation', 'chat_conversation', {
     id: found.id, guest: person(found.guest_id, names?.guest_firstname, names?.guest_lastname, lookup, revealed),
     host: person(found.host_id, names?.host_firstname, names?.host_lastname, lookup, revealed),
     booking_number: booking?.number || '', space_name: latestSpace?.space_name || booking?.space_name || '',
     masters: found.masters.map((m) => ({ id: Number(m.id), booking_id: m.booking_id ? Number(m.booking_id) : null,
-      booking_row_id: bookings.get(Number(m.booking_id))?.row_id || null,
-      booking_number: bookings.get(Number(m.booking_id))?.number || '',
+      booking_row_id: bookings.get(bookingKey(m.booking_id, found.guest_id, found.host_id))?.row_id || null,
+      booking_number: bookings.get(bookingKey(m.booking_id, found.guest_id, found.host_id))?.number || '',
       space_id: m.space_id ? Number(m.space_id) : null, space_name: m.space_name || '', status: String(m.status), archived: Number(m.archive) === 1,
       started_at: m.on_date, last_activity: m.last_chat_date })),
   });
@@ -314,24 +343,26 @@ const shapeMessage = (r, pairInfo, booking) => {
 };
 
 async function messages(id, paging) {
-  const found = await pair(id);
+  const found = await pair(id, paging.includeSpaceTime !== false);
   if (!found) return fail(404, 'not_found', 'That conversation does not exist.');
   const params = { guest_id: found.guest_id, host_id: found.host_id };
   const condition = paging.search ? ' AND r.chat_text LIKE :search COLLATE utf8mb4_unicode_ci' : '';
   if (paging.search) params.search = like(paging.search);
-  const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total ${messageFrom}${condition}`, { replacements: params });
   const limit = paging.limit || paging.perPage || 50;
   const cursor = paging.beforeId ? ' AND r.id < :before_id' : '';
   const rows = await select(`SELECT ${messageFields} ${messageFrom}${condition}${cursor} ORDER BY r.id DESC LIMIT :fetch_limit`,
     { ...params, ...(paging.beforeId ? { before_id: paging.beforeId } : {}), fetch_limit: limit + 1 });
   const hasMore = rows.length > limit;
   const visible = rows.slice(0, limit).reverse();
+  const total = hasMore || paging.beforeId
+    ? Number((await select(`SELECT COUNT(*) AS total ${messageFrom}${condition}`, params))[0].total)
+    : visible.length;
   const masters = new Map(found.masters.filter(m => Number(m.space_id) > 0).map(m => [Number(m.id), m]));
-  const times = await eventSpaceTimes(visible.map(r => ({ guest: found.guest_id, host: found.host_id, at: messageInstant(r.chat_datetime, r.timestamp),
+  const times = paging.includeSpaceTime === false ? [] : await eventSpaceTimes(visible.map(r => ({ guest: found.guest_id, host: found.host_id, at: messageInstant(r.chat_datetime, r.timestamp),
     source: 'utc', space: masters.get(Number(r.chat_id)) })));
-  return ok('Conversation messages', 'chat_messages', { rows: visible.map((r, i) => ({ ...shapeMessage(r, found), sent_space_time: times[i] })),
-    total: Number(count.total), has_more: hasMore, next_before_id: hasMore && visible.length ? Number(visible[0].id) : null,
-    page: 1, per_page: limit, total_pages: Math.max(1, Math.ceil(Number(count.total) / limit)) });
+  return ok('Conversation messages', 'chat_messages', { rows: visible.map((r, i) => ({ ...shapeMessage(r, found), sent_space_time: times[i] ?? null })),
+    total, has_more: hasMore, next_before_id: hasMore && visible.length ? Number(visible[0].id) : null,
+    page: 1, per_page: limit, total_pages: Math.max(1, Math.ceil(total / limit)) });
 }
 
 const csvCell = (value) => {

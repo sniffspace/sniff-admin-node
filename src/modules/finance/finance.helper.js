@@ -3,7 +3,7 @@
 // window and the "nothing changed since you looked" fingerprint.
 const crypto = require("crypto");
 const { positiveInt } = require("../../config/env");
-const { siteNow } = require("../../helpers/clock.helper");
+const { siteNow, monthStartUtc, siteWallOf } = require("../../helpers/clock.helper");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
@@ -39,16 +39,29 @@ const MONTHS = Object.freeze(["January", "February", "March", "April", "May", "J
 const pad = (n) => String(n).padStart(2, "0");
 
 /**
- * A calendar month as stored-clock text, [start, next): the same frame MONTH()/YEAR()
- * use on these columns in this connection.
+ * A Sydney calendar month, [start, next), in the two frames the ledgers need (BUG-3326).
+ *
+ * @param {number} month - The month, 1-12.
+ * @param {number} year - The year.
+ * @returns {{month: number, year: number, start: string, next: string, startUtc: string, nextUtc: string, label: string}}
+ *   start / next: the bounds as wall-clock text, for a value already moved onto a local clock (a
+ *   debit's created_date in its own zone, the app's frame). startUtc / nextUtc: the UTC instants
+ *   the Sydney month starts and ends at, for a TIMESTAMP compared as stored (booking_date - the old
+ *   site saved Sydney midnight, the app 00:00 UTC of the day), so both land in their own month.
  */
-const monthWindow = (month, year) => ({
-  month,
-  year,
-  start: `${year}-${pad(month)}-01 00:00:00`,
-  next: month === 12 ? `${year + 1}-01-01 00:00:00` : `${year}-${pad(month + 1)}-01 00:00:00`,
-  label: `${MONTHS[month - 1]} ${year}`,
-});
+const monthWindow = (month, year) => {
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextYear = month === 12 ? year + 1 : year;
+  return {
+    month,
+    year,
+    start: `${year}-${pad(month)}-01 00:00:00`,
+    next: `${nextYear}-${pad(nextMonth)}-01 00:00:00`,
+    startUtc: monthStartUtc(year, month),
+    nextUtc: monthStartUtc(nextYear, nextMonth),
+    label: `${MONTHS[month - 1]} ${year}`,
+  };
+};
 /** The Sydney month it is now, and the one before (the month a payout normally settles). */
 const thisMonth = () => {
   const [y, m] = siteNow().slice(0, 7).split("-").map(Number);
@@ -79,6 +92,18 @@ const dayOf = (v) => {
   return iso ? iso.slice(0, 10) : null;
 };
 
+/**
+ * A stored TIMESTAMP (paid_date) on the Sydney clock, in the ISO shape every admin screen prints as
+ * it stands (formatWallClock): the old admin stamps paid_date with the real moment (BUG-3326).
+ *
+ * @param {Date|string|null|undefined} v - The stored value.
+ * @returns {string|null} "YYYY-MM-DDTHH:mm:ss.000Z" carrying the Sydney wall clock, or null.
+ */
+const siteWallIso = (v) => {
+  const wall = siteWallOf(v);
+  return wall ? `${wall.replace(" ", "T")}.000Z` : null;
+};
+
 const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-module.exports = { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, MONTHS, monthWindow, thisMonth, previousMonth, isFuture, fingerprint, isoOf, dayOf, escapeLike };
+module.exports = { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, MONTHS, monthWindow, thisMonth, previousMonth, isFuture, fingerprint, isoOf, dayOf, siteWallIso, escapeLike };

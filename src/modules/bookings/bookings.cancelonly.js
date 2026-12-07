@@ -6,6 +6,7 @@ const cancellation = require("./bookings.cancel");
 const { STATUS_LABELS, statusOf } = require("./bookings.helper");
 const lockHelper = require("../../helpers/lock.helper");
 const log = require("../../helpers/log.helper");
+const mail = require("./bookings.mail");
 const { utcNow } = require("../../helpers/clock.helper");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
@@ -13,6 +14,9 @@ const fail = (code, type, message, data = null) => ({ status: "0", code, type, m
 
 const SIDES = Object.freeze(["guest", "host"]);
 const BUSY = "Someone else is changing this booking right now. Please try again in a moment.";
+/* Who a cancellation writes to (owner, 7 December 2026: "email bhi jana chaiyye old myadmin ki
+   tarah"): the guest and the host, as the old admin did. No admin copy, no push, no SMS. */
+const EMAILS_TO = Object.freeze(["guest", "host"]);
 const CANCELLED = "3";
 const COMPLETED = "4";
 
@@ -112,7 +116,8 @@ const preview = async (id) => {
       host_debit_guest_credit: quotes.every(q => !q.guestIssue && !q.hostIssue) ? quoteToken(quotes, "host_debit_guest_credit") : null,
     },
     moves_money: rows.some(row => row.wallet_credit_cents > 0 || row.host_debit_cents > 0),
-    sends_nothing: true,
+    sends_nothing: false,
+    emails_to: EMAILS_TO,
   });
 };
 
@@ -130,6 +135,8 @@ const cancelBooking = async (id, body, actor) => {
   const debitHost = mode === "host_debit_guest_credit";
   const adminName = log.displayName(actor.user) || `Admin ${actor.id}`;
   if (!SIDES.includes(String(body.side))) return fail(400, "validation", "Choose whether the booking is cancelled for the guest or for the host.");
+  /* The bookings this run really cancelled, kept for the emails that go out once it is committed. */
+  let cancelled = [];
 
   const first = await cancellation.loadBooking(id);
   if (!first || Number(first.is_deleted)) return fail(404, "not_found", "That booking does not exist.");
@@ -159,6 +166,7 @@ const cancelBooking = async (id, body, actor) => {
             return fail(409, "settlement_changed", "The settlement has changed. Review the updated amounts before cancelling.");
           }
           const done = [];
+          const mailTargets = [];
           for (const [index, x] of family.entries()) {
             const was = String(x.booking_status);
             /* Conditional on the status we read, so a cancellation that happened meanwhile cannot be overwritten. */
@@ -192,8 +200,10 @@ const cancelBooking = async (id, body, actor) => {
               transaction,
             });
 
+            mailTargets.push({ booking: x, credit_cents: wallet?.rowId ? credit : 0 });
             done.push({ host_debit_cents: debit, host_row: host?.row_id || null, wallet_credit_cents: credit, wallet_row: wallet?.rowId || null, id: Number(x.id), code: String(x.booking_id || "").trim(), was, log_row: logRow.id, replaced_completed_row: logRow.replaced_completed_row });
           }
+          cancelled = mailTargets;
           const movedMoney = done.some(x => x.wallet_row || x.host_row);
           const status = done.length === 1 ? "The booking is cancelled." : `${done.length} bookings are cancelled.`;
           const outcome = movedMoney
@@ -211,12 +221,29 @@ const cancelBooking = async (id, body, actor) => {
   });
 
   if (result.status === "1") {
+    /* Only after the cancellation is committed, and never able to undo or fail it: a guest must
+       not read "cancelled" for a booking that is still standing, and a mail service that is down
+       must not leave the admin believing the booking was not cancelled. */
+    let emails = [];
+    try {
+      emails = await mail.sendCancellationEmails({ targets: cancelled, side: body.side, message: "", admin: { name: adminName }, recipients: EMAILS_TO });
+    } catch (error) {
+      console.error("[booking-cancel] the cancellation emails could not be prepared:", error && error.message);
+      emails = cancelled.flatMap((t) => EMAILS_TO.map((recipient) => ({ booking_id: t.booking.booking_id, recipient, sent: false, reason: "the email could not be prepared" })));
+    }
+    const sentCount = emails.filter((e) => e.sent).length;
+    const emailNote = !emails.length ? ""
+      : sentCount === emails.length ? " The guest and the host have been emailed."
+      : emails.every((e) => e.blocked) ? " The emails to the guest and the host were not sent: sending is switched off."
+      : ` ${sentCount} of ${emails.length} emails were sent; the others were not sent.`;
+    result.data.emails = emails.map(({ booking_id, recipient, sent, blocked, skipped, reason }) => ({ booking_id, recipient, sent, ...(blocked ? { blocked } : {}), ...(skipped ? { skipped } : {}), ...(reason ? { reason } : {}) }));
+    result.message += emailNote;
     const codes = result.data.bookings.map((x) => `#${x.code}`).join(", ");
     await log.writeActivity({
       user: actor.user,
       logType: "Booking Cancelled",
       description: `${adminName} cancelled ${codes} for the ${body.side}.`,
-      newData: { side: body.side, reason: body.reason, bookings: result.data.bookings.map((x) => x.code), settlement_mode: mode, automatic_credit: automaticCredit, moved_money: result.data.moved_money, at: utcNow() },
+      newData: { side: body.side, reason: body.reason, bookings: result.data.bookings.map((x) => x.code), emails: result.data.emails, settlement_mode: mode, automatic_credit: automaticCredit, moved_money: result.data.moved_money, at: utcNow() },
     });
   }
   return result;

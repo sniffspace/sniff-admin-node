@@ -27,6 +27,9 @@ async function start() {
     // Customer search reads a decrypted index of the sign-in store; build it now
     // (about a second) so the first search does not wait. Never blocks the start.
     require("./services/identity.service").identity.warmSearch();
+    // The Activity logs list numbers its pages from a count kept in memory; build it now, in small
+    // bounded reads, so the first person to open the log sees the total at once.
+    require("./modules/logs/logs.tally").warm();
   });
 
   let stopping = false;

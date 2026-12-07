@@ -1,7 +1,7 @@
 const express = require("express");
 const response = require("../../helpers/response.helper");
 const { validate } = require("../../middlewares/validate.middleware");
-const { requireAdmin, requirePermission } = require("../../middlewares/auth.middleware");
+const { requireAdmin, requirePermission, requireAnyPermission } = require("../../middlewares/auth.middleware");
 const editValidator = require("./spaces.edit.validator");
 const multer = require("multer");
 const v = require("./spaces.validator");
@@ -27,8 +27,8 @@ router.get("/export.csv", requirePermission("spaces.export"), validate(v.exportQ
 
 /* Where a postcode is, from the site's own postcode table - for the edit form's "Place from postcode". */
 router.get("/postcode-place", requirePermission("spaces.edit"), validate(v.postcodeQuery, "query"), controller.placeFromPostcode);
-/* This is the browser-restricted Maps JavaScript key. It is intentionally returned only to an authorised editor. */
-router.get('/map-config', requirePermission('spaces.edit'), controller.mapConfig);
+/* This is the browser-restricted Maps JavaScript key. It is intentionally returned to authorised map viewers and space editors. */
+router.get('/map-config', requireAnyPermission('spaces.edit', 'dashboard.view'), controller.mapConfig);
 router.get("/new", requirePermission("spaces.edit"), controller.newData);
 router.get("/new/owners", requirePermission("spaces.edit"), validate(couponsValidator.options, "query"), controller.newOwners);
 router.post("/", requirePermission("spaces.edit"), validate(editValidator.create), controller.create);
@@ -56,7 +56,9 @@ router.post("/:id/reviews/:reviewId/delete", requirePermission("reviews.edit"), 
 router.get("/:id/history", requirePermission("spaces.view"), validate(v.idParam, "params"), validate(v.history, "query"), controller.showHistory);
 
 /* The calendar: read with the space; saving it is its own right (myAdmin's display_calender / update_calender). */
-router.get("/:id/calendar", requirePermission("spaces.view"), validate(v.idParam, "params"), controller.showCalendar);
+router.get("/:id/calendar", requirePermission("spaces.view"), validate(v.idParam, "params"), validate(v.calendarView, "query"), controller.showCalendar);
+router.get("/:id/calendar/blocks", requirePermission("spaces.view"), validate(v.idParam, "params"), validate(v.blockQuery, "query"), controller.calendarBlocks);
+router.post("/:id/calendar/blocks/preview", requirePermission("spaces.calendar"), validate(v.idParam, "params"), validate(v.blockQuery, "query"), validate(v.blockDraft), controller.calendarBlocks);
 router.get("/:id/calendar/bookings", requirePermission("spaces.view"), validate(v.idParam, "params"), validate(v.spaceBookings, "query"), controller.calendarBookings);
 router.get("/:id/calendar/month", requirePermission("spaces.view"), validate(v.idParam, "params"), validate(v.month, "query"), controller.calendarMonth);
 router.put("/:id/calendar", requirePermission("spaces.calendar"), validate(v.idParam, "params"), formBody, controller.saveCalendar);

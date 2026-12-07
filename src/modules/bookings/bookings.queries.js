@@ -61,16 +61,35 @@ const SORTS = Object.freeze({
   date: "b.booking_date",
   booked: "b.booking_created_dt",
   total_cents: "b.total_price",
+  /* NULL and 0 both mean "no discount" (live copy, 4 Dec 2026: 46,843 NULL, 23 at 0): folded together they tie,
+     so the id orders every booking without one - the bare column put the 0s above the NULLs when descending. */
+  discount_cents: "COALESCE(b.discountamout, 0)",
   space: "b.space_name",
   status: "b.booking_status",
 });
-const NULLABLE_SORTS = Object.freeze(["b.booking_date", "b.booking_created_dt", "b.total_price", "b.space_name"]);
+const NULLABLE_SORTS = Object.freeze(["b.booking_date", "b.booking_created_dt", "b.total_price", "b.space_name", "COALESCE(b.discountamout, 0)"]);
+/* The Gift card / coupon column's own rule (discountOf in bookings.giftcards.js), so every Discount choice lists
+   exactly the bookings that show it: a gift card whenever the discount type is a gift card - at any amount (live
+   copy, 9 Oct 2026: 8 old-site bookings record $0.00 against a card) - a coupon when anything else took more than
+   $0 off, and "—" otherwise. The column trims the stored word, so the SQL does too. */
+const GIFT_TYPE = "LOWER(TRIM(COALESCE(b.discount_type, ''))) IN ('gift', 'giftcard')";
+const NO_DISCOUNT = `(COALESCE(b.discountamout, 0) <= 0 AND NOT ${GIFT_TYPE})`;
 /* "No value" for a sort: NULL, and for the two dates also the old site's zero date (live has 9
    visits dated 0000-00-00) - they go last whichever way it is sorted, like every other empty value. */
 const EMPTY_WHEN = Object.freeze({
   "b.booking_date": "(b.booking_date IS NULL OR b.booking_date < '1000-01-01')",
   "b.booking_created_dt": "(b.booking_created_dt IS NULL OR b.booking_created_dt < '1000-01-01')",
+  /* No gift card or coupon: the Gift card / coupon column shows "—" (NO_DISCOUNT, below). */
+  "COALESCE(b.discountamout, 0)": NO_DISCOUNT,
 });
+/* The discount a list row names (its gift card or coupon) - read for the page's rows only. */
+const DISCOUNT_COLUMNS = "b.discount_id, b.discount_type, b.discount_title, b.discount_rule_type";
+/* A gift-card booking whose own amount is not what its card's history records for it (one dtm_gift_history row
+   per use, its description = the booking's row id). Live copy, 9 Oct 2026: the 8 old-site bookings that record
+   $0.00 against the card's real use. */
+const GIFT_CHECK = `(${GIFT_TYPE} AND ROUND(COALESCE(b.discountamout, 0) * 100) <> COALESCE((
+    SELECT ROUND(SUM(h.used_amount) * 100) FROM dtm_gift_history h
+     WHERE h.gift_id = b.discount_id AND h.used_amount > 0 AND TRIM(h.description) = CAST(b.id AS CHAR)), 0))`;
 
 const CLOCK_COLUMNS = `b.booking_time_zone, location.state, location.latitude, location.longitude, bookingHost.usertimezone AS hostUserTimeZone`;
 const CLOCK_JOINS = `LEFT JOIN dtm_spaces location ON location.id = b.space_id
@@ -154,10 +173,11 @@ const buildWhere = (f, { skipStatus = false } = {}) => {
     where.push("b.total_price <= :totalMax");
     replacements.totalMax = f.total_max;
   }
-  if (f.discount === "any") where.push("b.discountamout > 0");
-  if (f.discount === "none") where.push("(b.discountamout IS NULL OR b.discountamout = 0)");
-  if (f.discount === "gift") where.push("(b.discountamout > 0 AND LOWER(b.discount_type) IN ('gift', 'giftcard'))");
-  if (f.discount === "coupon") where.push("(b.discountamout > 0 AND (b.discount_type IS NULL OR LOWER(b.discount_type) NOT IN ('gift', 'giftcard')))");
+  if (f.discount === "any") where.push(`NOT ${NO_DISCOUNT}`);
+  if (f.discount === "none") where.push(NO_DISCOUNT);
+  if (f.discount === "gift") where.push(`(${GIFT_TYPE})`);
+  if (f.discount === "coupon") where.push(`(b.discountamout > 0 AND NOT ${GIFT_TYPE})`);
+  if (f.discount === "gift_check") where.push(GIFT_CHECK);
   if (f.wallet === "1") where.push("b.paid_from_wallet > 0");
   if (f.wallet === "0") where.push("(b.paid_from_wallet IS NULL OR b.paid_from_wallet = 0)");
   if (f.link === "invited_friends") where.push("b.isinvitation = '1'");
@@ -233,7 +253,7 @@ const queries = {
       /* Deferred join: the page's ids are chosen first on narrow rows (an index alone when it
          holds the filter and the sort - status / visit date), then only those rows are read. */
       select(
-        `SELECT ${LIST_COLUMNS}
+        `SELECT ${LIST_COLUMNS}, ${DISCOUNT_COLUMNS}
            FROM (SELECT b.id FROM dtm_booking b WHERE ${where} ORDER BY ${orderBy} LIMIT :limit OFFSET :offset) page
            JOIN dtm_booking b ON b.id = page.id ${CLOCK_JOINS}
           ORDER BY ${orderBy}`,
@@ -252,13 +272,38 @@ const queries = {
     return Number(row.total);
   },
 
+  /**
+   * The gift cards a page of bookings used, and what each card's history records for exactly those bookings: two
+   * small reads bounded by the page (the history by its card, which is indexed, and the booking's row id).
+   *
+   * @param {number[]} cardIds - dtm_gift_card ids.
+   * @param {string[]} bookingRows - The bookings' row ids, as the history's description holds them.
+   * @returns {Promise<{cards: object[], history: object[]}>} The cards, and per card and booking the money used
+   *   from it and the money put back on it.
+   */
+  async giftCards(cardIds, bookingRows) {
+    const [cards, history] = await Promise.all([
+      select("SELECT g.id, g.coupen_code, g.from_first_name, g.from_last_name, g.from_user_id, g.transaction_id FROM dtm_gift_card g WHERE g.id IN (:cardIds)", { cardIds }),
+      select(
+        `SELECT h.gift_id, TRIM(h.description) AS booking_row,
+                SUM(CASE WHEN h.used_amount > 0 THEN h.used_amount ELSE 0 END) AS used,
+                SUM(CASE WHEN h.used_amount < 0 THEN -h.used_amount ELSE 0 END) AS restored
+           FROM dtm_gift_history h
+          WHERE h.gift_id IN (:cardIds) AND TRIM(h.description) IN (:bookingRows)
+          GROUP BY h.gift_id, TRIM(h.description)`,
+        { cardIds, bookingRows },
+      ),
+    ]);
+    return { cards, history };
+  },
+
   /** One export chunk, keyset on the id. */
   async exportChunk(filters, { afterId, ascending, limit }) {
     const { where, replacements } = buildWhere(await prepare(filters));
     const keyset = afterId ? (ascending ? "AND b.id > :afterId" : "AND b.id < :afterId") : "";
     return select(
       `SELECT ${LIST_COLUMNS}, b.sub_total, b.sniffspace_fee, b.dog_fee, b.paid_from_other, b.discount_title, b.discount_type, b.discount_id,
-              b.discount_liability, b.cancel_reason, b.space_address
+              b.discount_rule_type, b.discount_liability, b.cancel_reason, b.space_address
          FROM dtm_booking b ${CLOCK_JOINS} WHERE ${where} ${keyset} ORDER BY b.id ${ascending ? "ASC" : "DESC"} LIMIT :limit`,
       { ...replacements, afterId, limit },
     );
@@ -310,10 +355,11 @@ const queries = {
          FROM dtm_review r WHERE r.booking_id IN (:keys) ORDER BY r.review_type DESC, r.id`,
       { keys },
     ),
-  /* Money rows key on the booking CODE (sniff-node bookingLedgerKey). */
-  wallet: (key) => select("SELECT t.id, t.userid, t.type, t.description, t.amount, t.balance, t.created_date FROM dtm_dog_transaction t WHERE t.booking_id = :key ORDER BY t.id", { key }),
+  /* Money rows key on the booking CODE (sniff-node bookingLedgerKey). booking_date tells which writer stored a line's
+     created_date, so its real moment can be shown (ledger-clock.helper). */
+  wallet: (key) => select("SELECT t.id, t.userid, t.type, t.description, t.amount, t.balance, t.created_date, t.booking_date FROM dtm_dog_transaction t WHERE t.booking_id = :key ORDER BY t.id", { key }),
   hostLedger: async (key, code, owner, id) => {
-    const rows = await select("SELECT t.id, t.userid, t.type, t.description, t.amount, t.balance, t.is_paid, t.paid_date, t.created_date, t.booking_id FROM dtm_transaction t WHERE t.userid = :owner AND t.booking_id IN (:keys) ORDER BY t.id", { owner, keys: [...new Set([String(key), String(code || key)])] });
+    const rows = await select("SELECT t.id, t.userid, t.type, t.description, t.amount, t.balance, t.is_paid, t.paid_date, t.created_date, t.booking_date, t.booking_id FROM dtm_transaction t WHERE t.userid = :owner AND t.booking_id IN (:keys) ORDER BY t.id", { owner, keys: [...new Set([String(key), String(code || key)])] });
     const scoped = await scopeHostRows(rows, { id, code, key, owner });
     return scoped.filter(row => !row.ownership_unconfirmed);
   },

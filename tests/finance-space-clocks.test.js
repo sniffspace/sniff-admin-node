@@ -10,7 +10,7 @@ const { queries: customerQueries } = require("../src/modules/customers/customers
 const customers = require("../src/modules/customers/customers.helper");
 
 test("ledger rows keep their original amounts and times and only use a uniquely linked space", async (t) => {
-  const base = { userid: 42, type: "c", amount: "15.25", created_date: "2026-01-01 16:30:00", paid_date: "2026-01-02 03:30:00", is_paid: "1" };
+  const base = { userid: 42, type: "c", amount: "15.25", created_date: "2026-01-01 16:30:00", paid_date: "2026-01-01 16:30:00", is_paid: "1" }; // BUG-3326: paid_date holds the real moment, like created_date
   const entries = ["50099", "50093B", "0", "500110", "50093B", "50093B"].map((booking_id, index) => ({ ...base, booking_id, id: index + 1 }));
   entries[4].id = 29;
   entries[5].description = "Correction of transaction #29. Test correction";
@@ -31,6 +31,7 @@ test("ledger rows keep their original amounts and times and only use a uniquely 
   assert.equal(rows[0].created_at, "2026-01-01T16:30:00.000Z");
   assert.match(rows[0].created_space_time, /02\/01\/2026.*12:30\s*am/i);
   assert.equal(rows[0].created_space_time, rows[0].paid_space_time);
+  assert.equal(rows[0].paid_at, "2026-01-02T03:30:00.000Z", "the paid moment on the Sydney clock (03:30 AEDT)");
   assert.equal(rows[0].booking.id, 99);
   assert.equal(rows[1].booking.id, null);
   assert.equal(rows[1].created_space_time, null);

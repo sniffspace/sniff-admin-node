@@ -8,7 +8,8 @@ const {priceSummary}=require("../src/modules/bookings/bookings.pricesummary");
 
 for (const mode of ["edit","reverse"]) {
   test(mode + " preserves the original and posts against the latest host balance, under the payout lock", async t=>{
-    const source={id:7,userid:3,booking_id:"5008",is_paid:"0",period_day:"2026-10-01",type:"c",amount:"10.25",liablities_amount:0,description:"Booking completed"};
+    /* BUG-3326: an old-site credit for 1 October, stored as Sydney midnight (14:00 UTC the day before). */
+    const source={id:7,userid:3,booking_id:"5008",is_paid:"0",on_visit_day:1,booking_date:new Date("2026-09-30T14:00:00Z"),debit_day:"2026-09-30",type:"c",amount:"10.25",liablities_amount:0,description:"Booking completed"};
     const entries=[];
     const audit=[];
     const locks=[];

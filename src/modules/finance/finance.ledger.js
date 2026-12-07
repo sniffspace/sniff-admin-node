@@ -4,12 +4,12 @@
 const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const log = require("../../helpers/log.helper");
-const { dayStartUtc } = require("../../helpers/clock.helper");
+const { dayStartUtc, siteDayOf } = require("../../helpers/clock.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
 const { addDays } = require("../dashboard/dashboard.helper");
-const { ok, fail, hint, cents, dollars, isoOf, dayOf, escapeLike } = require("./finance.helper");
+const { ok, fail, hint, cents, dollars, isoOf, siteWallIso, escapeLike } = require("./finance.helper");
 
 const SORTS = Object.freeze({ id: "t.id", created_at: "t.created_date", booking_date: "t.booking_date", amount_cents: "t.amount" });
 const KINDS = Object.freeze({ booking: "t.booking_id <> '0'", payout: "t.booking_id = '0'", liability: "t.liablities_amount <> 0" });
@@ -35,14 +35,15 @@ const whereOf = async (q) => {
     where.push("t.created_date < :createdTo");
     replacements.createdTo = dayStartUtc(addDays(q.created_to, 1));
   }
-  /* booking_date carries the visit's day as stored. */
+  /* booking_date is a TIMESTAMP holding the visit day as a real instant (the old site saved Sydney midnight, the app
+     00:00 UTC of the day), so a visit day is asked for as the UTC instants its Sydney day starts and ends at (BUG-3326). */
   if (q.booking_from) {
     where.push("t.booking_date >= :bookingFrom");
-    replacements.bookingFrom = `${q.booking_from} 00:00:00`;
+    replacements.bookingFrom = dayStartUtc(q.booking_from);
   }
   if (q.booking_to) {
     where.push("t.booking_date < :bookingTo");
-    replacements.bookingTo = `${addDays(q.booking_to, 1)} 00:00:00`;
+    replacements.bookingTo = dayStartUtc(addDays(q.booking_to, 1));
   }
   if (q.search) {
     const s = q.search.trim();
@@ -75,8 +76,8 @@ const shapeRows = async (rows, revealed = false) => {
       id: Number(r.id),
       created_at: isoOf(r.created_date),
       created_space_time: spaceTime(r.created_date, bookings.get(r)),
-      paid_space_time: spaceTime(r.paid_date, bookings.get(r), "sydney"),
-      booking_date: dayOf(r.booking_date),
+      paid_space_time: spaceTime(r.paid_date, bookings.get(r)),
+      booking_date: siteDayOf(r.booking_date),
       host: r.userid ? { id: Number(r.userid), identity: !revealed ? "masked" : !found || !found.ok ? "unavailable" : real(r.userid) ? "ok" : "missing", name: [String(r.firstname || "").trim(), revealed ? real(r.userid) && real(r.userid).lastname : r.masked_lastname].filter(Boolean).join(" ") || `Host ${r.userid}`, email: real(r.userid) ? real(r.userid).email || null : null } : null,
       description: String(r.description || ""),
       type: r.type === "d" ? "debit" : "credit",
@@ -85,8 +86,8 @@ const shapeRows = async (rows, revealed = false) => {
       balance_cents: cents(r.balance),
       reversed: Boolean(Number(r.reversed)),
       paid: String(r.is_paid) === "1",
-      /* paid_date is written on the Sydney clock (the old admin and this one alike). */
-      paid_at: r.paid_date ? (r.paid_date instanceof Date ? r.paid_date.toISOString() : `${String(r.paid_date).slice(0, 19).replace(" ", "T")}.000Z`) : null,
+      /* paid_date holds the real moment (the old admin's Sydney session, this one's utcNow), shown on the Sydney clock. */
+      paid_at: siteWallIso(r.paid_date),
       booking: String(r.booking_id || "0") === "0" ? null : { code: String(r.booking_id), id: Number(bookings.get(r)?.id) || null },
       kind: String(r.booking_id || "0") === "0" ? "payout" : "booking",
     })),

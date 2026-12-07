@@ -31,16 +31,18 @@ const ROW = (o) => ({
 let db;
 let calls;
 let lookups;
+let listReads;
 const saved = {};
 beforeEach(() => {
   authHelper.resetLockouts();
   identityAccessStore._reset();
   calls = [];
   lookups = [];
+  listReads = [];
   for (const k of ["list", "count", "summary", "one", "targetFigures"]) saved[k] = queries[k];
   queries.targetFigures = async () => ({ avg_rating: 4.5, total_review: 1 });
   for (const k of ["setVisible", "editReview", "deleteReview"]) saved[k] = service[k];
-  Object.assign(saved, { lookup: identity.lookup, search: identity.search, check: laravel.checkEmailPassword });
+  Object.assign(saved, { lookup: identity.lookup, forList: identity.forList, search: identity.search, check: laravel.checkEmailPassword });
   queries.list = async (filters, paging) => {
     calls.push({ name: "list", filters, paging });
     return [ROW(), ROW({ id: 8, review_type: 2, user_id: 501, space_dog_id: 700, space_dog_owner_id: 700, reviewer_firstname: "Sarah", status: "0", display_anonymous: "0" }), ROW({ id: 7, review_type: 0, user_id: 501, space_dog_id: 33, space_dog_owner_id: 700, dog_name: "Rex", reviewer_firstname: "Sarah" })];
@@ -57,6 +59,11 @@ beforeEach(() => {
     lookups.push({ ids, options });
     return { ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: i === 700 ? "Evans" : "O'Brien", email: "e", mobile: "m" }])) };
   };
+  /* A list reads its people through identity.forList after the code (owner, 4 Dec 2026). */
+  identity.forList = async (ids) => {
+    listReads.push(ids.map(Number));
+    return { ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: Number(i) === 700 ? "Evans" : "O'Brien", email: "e", mobile: "m" }])), pending: new Set() };
+  };
   identity.search = async (text) => {
     calls.push({ name: "search", text });
     return { ok: true, ids: [700], more: false };
@@ -71,7 +78,7 @@ afterEach(() => {
   db.restore();
   for (const k of ["list", "count", "summary", "one", "targetFigures"]) queries[k] = saved[k];
   for (const k of ["setVisible", "editReview", "deleteReview"]) service[k] = saved[k];
-  Object.assign(identity, { lookup: saved.lookup, search: saved.search });
+  Object.assign(identity, { lookup: saved.lookup, forList: saved.forList, search: saved.search });
   laravel.checkEmailPassword = saved.check;
 });
 
@@ -101,17 +108,21 @@ test("the list: all three kinds, who wrote it about whom by FIRST NAME only, cle
   assert.equal(JSON.stringify(res.body).includes("***"), false, "never a masked value");
 });
 
-test("owner, 26 Nov 2026: the list stays masked AFTER the code too, as in myAdmin - the sign-in store is never asked for a list", async () => {
+test("owner, 4 Dec 2026: first names and nothing read before the code; real surnames on the list after it, through the list's read", async () => {
   const before = await (await as(1)).get("/api/reviews");
+  assert.doesNotMatch(JSON.stringify(before.body), /Evans|O'Brien/);
+  assert.equal(before.body.data.identity_revealed, false);
+  assert.deepEqual(listReads, [], "nothing is read before the code");
   const after = await (await as(1, { code: true })).get("/api/reviews");
   assert.equal(after.status, 200);
-  assert.deepEqual(
-    after.body.data.rows.map((r) => [r.reviewer.name, r.about.name]),
-    before.body.data.rows.map((r) => [r.reviewer.name, r.about.name]),
-  );
-  assert.doesNotMatch(JSON.stringify(after.body), /Evans|O'Brien/);
+  const [space, guest] = after.body.data.rows;
+  assert.deepEqual([space.reviewer.name, guest.reviewer.name, guest.about.name], ["Donna Evans", "Sarah O'Brien", "Donna Evans"]);
+  assert.equal(after.body.data.identity_revealed, true);
+  assert.equal(after.body.data.identity_pending, 0);
   assert.equal(after.body.data.notice, null);
-  assert.deepEqual(lookups, [], "no Laravel read for a list, ever");
+  assert.equal(listReads.length, 1, "one read for the page's people");
+  assert.deepEqual([...listReads[0]].sort((a, b) => a - b), [501, 700]);
+  assert.deepEqual(lookups, [], "a list never uses the read of a record page");
 });
 
 test("a review's own page: first names and no failure notice before the code; real surnames (an exact read) after it", async () => {

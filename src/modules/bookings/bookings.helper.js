@@ -7,13 +7,17 @@ const { queries, STATUS_CODES } = require("./bookings.queries");
 const { identity } = require("../../services/identity.service");
 const log = require("../../helpers/log.helper");
 const { positiveInt } = require("../../config/env");
-const { wallClock, dayStartUtc } = require("../../helpers/clock.helper");
+const { wallClock, dayStartUtc, siteDayOf } = require("../../helpers/clock.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
+const { ledgerInstant } = require("../../helpers/ledger-clock.helper");
 const { messageInstant } = require("../chat/chat.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { isRealDate, isoOrNull, dayOrNull } = require("../../helpers/db-date.helper");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { KIND_LABELS } = require("../reviews/reviews.helper");
+const { loadGiftCards, discountOf, giftBuyerText, maskCoupon, NO_GIFT_CARDS } = require("./bookings.giftcards");
+const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
+const { firstNamesOf, nameFor } = require("../../helpers/stored-names.helper");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
@@ -94,8 +98,10 @@ const hostEarnsCents = (b) => {
  * access code (the booking row's own stored masked name / email, the same ones
  * the old admin printed), then the real surname and email from the sign-in
  * store. `revealed` is false while hidden; `maskedEmail` is the row's copy.
+ * `pending`: on a list after the code, this person is still being read - the
+ * masked copies show for a moment, marked "pending" (owner, 4 Dec 2026).
  */
-const person = (id, firstname, fallbackName, lookup, { maskedEmail = null, revealed = false } = {}) => {
+const person = (id, firstname, fallbackName, lookup, { maskedEmail = null, revealed = false, pending = false } = {}) => {
   if (!id) return null;
   const first = String(firstname || "").trim();
   if (!revealed) {
@@ -103,7 +109,7 @@ const person = (id, firstname, fallbackName, lookup, { maskedEmail = null, revea
       id: Number(id),
       name: String(fallbackName || "").trim() || first || `Customer ${id}`,
       email: maskedEmail ? String(maskedEmail) : null,
-      identity: "masked",
+      identity: pending ? "pending" : "masked",
     };
   }
   const real = lookup && lookup.ok ? lookup.byId.get(Number(id)) : null;
@@ -115,7 +121,16 @@ const person = (id, firstname, fallbackName, lookup, { maskedEmail = null, revea
   };
 };
 
-const shapeRow = (b, lookup, revealed = false) => {
+/**
+ * One booking as a list row (the list, the calendar's day panel and the export).
+ *
+ * @param {object} b - The booking row with its masked copies.
+ * @param {object|null} lookup - identity.forList's answer for the page; null while masked.
+ * @param {boolean} [revealed=false] - The session has entered its access code (always false for an export).
+ * @param {{cards: Map, history: Map}} [giftCards=NO_GIFT_CARDS] - loadGiftCards for the page.
+ * @returns {object} The row the screen shows: each person in full once read, masked until then.
+ */
+const shapeRow = (b, lookup, revealed = false, giftCards = NO_GIFT_CARDS) => {
   const status = statusOf(b.booking_status);
   const payment = paymentOf(b.payment_method);
   const total = cents(b.total_price);
@@ -124,8 +139,8 @@ const shapeRow = (b, lookup, revealed = false) => {
     id: Number(b.id),
     code: b.booking_id || "",
     space: { id: b.space_id ? Number(b.space_id) : null, name: b.space_name || "" },
-    guest: person(b.user_id, b.guest_firstname, b.user_name, lookup, { maskedEmail: b.guest_masked_email, revealed }),
-    host: person(b.space_owner_id, b.host_firstname, b.space_owner_name, lookup, { maskedEmail: b.host_masked_email, revealed }),
+    guest: person(b.user_id, b.guest_firstname, b.user_name, lookup, { maskedEmail: b.guest_masked_email, revealed: showsReal(revealed, lookup, b.user_id), pending: isPending(revealed, lookup, b.user_id) }),
+    host: person(b.space_owner_id, b.host_firstname, b.space_owner_name, lookup, { maskedEmail: b.host_masked_email, revealed: showsReal(revealed, lookup, b.space_owner_id), pending: isPending(revealed, lookup, b.space_owner_id) }),
     date: dayKey(b.booking_date),
     from: b.checkin_time || "",
     to: b.checkout_time || "",
@@ -136,6 +151,9 @@ const shapeRow = (b, lookup, revealed = false) => {
     total_cents: total,
     discount_cents: discount,
     paid_cents: Math.max(total - discount, 0),
+    /* The gift card or coupon behind discount_cents (owner, 3 Dec 2026): both codes masked until the access code,
+       in full after it - they are on the booking row, so no sign-in service read is needed (owner, 4 Dec 2026). */
+    discount: discountOf(b, giftCards, revealed),
     wallet_cents: cents(b.paid_from_wallet),
     payment,
     payment_label: PAYMENT_LABELS[payment],
@@ -169,7 +187,8 @@ const toFilters = async (q, revealed = true) => {
     wallet: q.wallet,
     link: q.link,
     review: q.review,
-    search: q.search ? q.search.trim() : "",
+    /* The list prints a booking as "#50050": typed or pasted that way it is still the booking (owner, 4 Dec 2026). */
+    search: q.search ? q.search.trim().replace(/^#+\s*(?=\d)/, "") : "",
   };
   let notice = null;
   /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
@@ -188,22 +207,40 @@ const toFilters = async (q, revealed = true) => {
 
 const peopleOf = (rows) => rows.flatMap((r) => [r.user_id, r.space_owner_id]).filter(Boolean);
 
+/**
+ * Labels the booking status filters from the exact counts for the displayed list.
+ *
+ * @param {object} counts - All status counts within the current date and state filters.
+ * @returns {object[]} Display labels and counts in calendar order.
+ */
+function bookingStatusTabs({ upcoming, completed, cancelled, other = 0 }) {
+  return [
+    { key: '', label: 'All bookings', count: upcoming + completed + cancelled + other },
+    { key: 'upcoming', label: 'Upcoming bookings', count: upcoming },
+    { key: 'completed', label: 'Completed bookings', count: completed },
+    { key: 'cancelled', label: 'Cancelled bookings', count: cancelled },
+  ];
+}
+
 const list = async (q, paging, revealed = false) => {
   const { filters, notice } = await toFilters(q, revealed);
   const { rows, total, byStatus } = await queries.list(filters, paging);
-  /* Hidden: the sign-in store is not asked; the booking row's own masked copies are shown. */
-  const lookup = revealed ? await identity.lookup(peopleOf(rows)) : null;
+  /* Hidden: the sign-in store is not asked; the booking row's own masked copies are shown. After the code the
+     page's people are read for the list (identity.forList: kept per session, never a long wait). */
+  const lookup = revealed ? await identity.forList(peopleOf(rows)) : null;
+  const giftCards = await loadGiftCards(rows);
   const counts = { upcoming: 0, completed: 0, cancelled: 0, other: 0 };
   for (const r of byStatus) counts[statusOf(r.status)] += Number(r.n);
   return {
-    rows: rows.map((r) => shapeRow(r, lookup, revealed)),
+    rows: rows.map((r) => shapeRow(r, lookup, revealed, giftCards)),
     total,
     page: paging.page,
     perPage: paging.perPage,
     counts,
+    status_tabs: bookingStatusTabs(counts),
     all_count: Object.values(counts).reduce((sum, n) => sum + n, 0),
-    identity_revealed: revealed,
-    notice: [notice, revealed && lookup && !lookup.ok ? "Real names and emails could not be loaded from the sign-in service right now." : null].filter(Boolean).join(" ") || null,
+    ...listIdentity(revealed, lookup),
+    notice: [notice, listIdentityNotice(revealed, lookup)].filter(Boolean).join(" ") || null,
   };
 };
 
@@ -252,6 +289,13 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
   const people = revealed ? [b.user_id, b.space_owner_id, b.cancel_userid, ...reviews.map((r) => r.user_id), ...linked.map((l) => l.user_id), ...wallet.map((w) => w.userid), ...hostLedger.map((h) => h.userid)] : [];
   const lookup = revealed ? await identity.lookup(people.filter(Boolean), { exact: true }) : null;
   const real = (pid) => (revealed && lookup && lookup.ok ? lookup.byId.get(Number(pid)) : null);
+  /* The admins named on a refund (who cancelled, sent it, closed it) are kept as masked copies in the refund record.
+     After the code they are named in full (owner, 4 Dec 2026), read as a list's are: outside this page's own read and
+     its cap of ten people, and after it, so a token's first read still runs alone. */
+  const refundAdmins = refund ? [refund.cancelled_by && refund.cancelled_by.id, refund.sent && refund.sent.by_id, refund.closed && refund.closed.by_id].map(Number).filter((n) => n > 0) : [];
+  const adminLookup = revealed && lookup && lookup.ok && refundAdmins.length ? await identity.forList(refundAdmins) : null;
+  const adminFirstNames = adminLookup && adminLookup.ok ? await firstNamesOf(refundAdmins) : new Map();
+  const adminName = (id, stored) => nameFor({ id: Number(id) || null, stored, revealed, lookup: adminLookup, firstNames: adminFirstNames });
 
   const status = statusOf(b.booking_status);
   const payment = paymentOf(b.payment_method);
@@ -266,6 +310,8 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
   const cancelledBy = status === "cancelled" ? (["guest", "host", "admin"].includes(b.cancel_by) ? b.cancel_by : "unknown") : null;
   const nameOf = (pid, first) => person(pid, first, "", lookup, { revealed });
 
+  /* The card that paid, read for this booking alone; its code and buyer in full only after the access code. */
+  const giftDiscount = discountOf(b, isGift(b) ? await loadGiftCards([b]) : NO_GIFT_CARDS, revealed);
   return ok("Booking", "booking", {
     booking: {
       id: Number(b.id),
@@ -305,7 +351,8 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
       dog_fee_cents: cents(b.dog_fee),
       gst_cents: cents(b.gst),
       discount_cents: discount,
-      discount_title: b.discount_title || "",
+      /* The coupon code: masked until the access code, like the gift card's (owner, 4 Dec 2026). */
+      discount_title: revealed ? String(b.discount_title || "").trim() : maskCoupon(b.discount_title),
       discount_kind: discount > 0 ? (isGift(b) ? "gift" : "coupon") : null,
       discount_host_pays: discount > 0 && !isGift(b) && String(b.discount_liability || "").trim() === "2",
       paid_cents: paid,
@@ -316,6 +363,7 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
       payment_reference: b.transcation_id || b.payment_intent || "",
       host_earns_cents: hostEarns,
       gift_card_cents: isGift(b) ? discount : 0,
+      gift_card: giftDiscount && giftDiscount.kind === "gift" ? giftDiscount : null,
       sniffspace_keeps_cents: received - hostEarns,
     },
     cancellation: cancelledBy
@@ -367,8 +415,10 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
       description: w.description || "",
       amount_cents: cents(w.amount),
       balance_cents: cents(w.balance),
-      day: dayKey(w.created_date),
-      created_space_time: spaceTime(w.created_date, b),
+      /* The real moment, row by row: the old site's lines are stored 10-11 h early (ledger-clock.helper). Its day is
+         the Sydney day of that moment, the day the time beside it shows (owner, 4 Dec 2026). */
+      day: siteDayOf(ledgerInstant(w.created_date, w.booking_date)),
+      created_space_time: spaceTime(ledgerInstant(w.created_date, w.booking_date), b),
     })),
     host_ledger: newestFirst(hostLedger).map((h) => ({
       id: Number(h.id),
@@ -378,10 +428,11 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
       amount_cents: cents(h.amount),
       balance_cents: h.balance == null ? null : cents(h.balance),
       paid_out: String(h.is_paid) === "1",
-      paid_day: dayKey(h.paid_date),
-      day: dayKey(h.created_date),
-      created_space_time: spaceTime(h.created_date, b),
-      paid_space_time: spaceTime(h.paid_date, b, "sydney"),
+      /* paid_date holds the real moment the host was paid (the old admin's Sydney session): its Sydney day, as the invoice prints it (BUG-3326). */
+      paid_day: siteDayOf(h.paid_date),
+      day: siteDayOf(ledgerInstant(h.created_date, h.booking_date)),
+      created_space_time: spaceTime(ledgerInstant(h.created_date, h.booking_date), b),
+      paid_space_time: spaceTime(h.paid_date, b),
     })),
     linked: linked.map((l) => {
       const s = statusOf(l.booking_status);
@@ -399,9 +450,13 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
     chat: { messages: Number(chat && chat.messages ? chat.messages : 0), last_at: chat && chat.last_at ? fromUtc(chat.last_at) : null, last_space_time: spaceTime(messageInstant(chat?.last_at, chat?.last_epoch), b) },
     /* A refund from an admin cancellation (to send / sent / none); null otherwise. Required here, not at the top: the refunds module uses this one. */
     refund: refund && { ...refund, cancelled_space_time: spaceTime(refund.cancelled_at, b, "sydney"),
-      ...(refund.sent ? { sent: { ...refund.sent, space_time: spaceTime(refund.sent.at, b) } } : {}) },
+      ...(refund.cancelled_by ? { cancelled_by: { ...refund.cancelled_by, name: adminName(refund.cancelled_by.id, refund.cancelled_by.name) } } : {}),
+      ...(refund.sent ? { sent: { ...refund.sent, by: adminName(refund.sent.by_id, refund.sent.by), space_time: spaceTime(refund.sent.at, b) } } : {}),
+      ...(refund.closed ? { closed: { ...refund.closed, by: adminName(refund.closed.by_id, refund.closed.by) } } : {}) },
     actions: { can_cancel: status !== "cancelled" },
     identity_revealed: revealed,
+    /* Admins on the refund still being read: while above 0 the page asks again a moment later. */
+    identity_pending: listIdentity(revealed, adminLookup).identity_pending,
     notice: revealed && lookup && !lookup.ok ? "Real names and contact details could not be loaded from the sign-in service right now." : null,
   });
 };
@@ -448,6 +503,11 @@ const CSV_COLUMNS = [
   ["Cancel reason", (r) => r.cancel_reason],
   ["Guest reviewed", (r) => (r.guest_reviewed ? "Yes" : "No")],
   ["Host reviewed", (r) => (r.host_reviewed ? "Yes" : "No")],
+  /* Added last (3 Dec 2026) so every earlier column keeps its place in a saved sheet. */
+  ["Gift card", (r) => (r.discount && r.discount.kind === "gift" ? (r.discount.card.code || `Card #${r.discount.card.id || "?"} (not found)`) : "")],
+  ["Gift card bought by", (r) => giftBuyerText(r.discount)],
+  ["Gift card history ($)", (r) => (r.discount && r.discount.kind === "gift" ? dollars(r.discount.history ? r.discount.history.used_cents : 0) : "")],
+  ["Gift card matches its history", (r) => (r.discount && r.discount.kind === "gift" ? (r.discount.matches ? "Yes" : "No") : "")],
 ];
 
 const prepareExport = async (q, revealed = false) => {
@@ -475,13 +535,14 @@ const writeExport = async (res, prepared, actor, isClosed) => {
     if (!rows.length) break;
     const lookup = revealed ? await identity.lookup(peopleOf(rows)) : null;
     if (revealed && lookup && !lookup.ok) noIdentity = true;
+    const giftCards = await loadGiftCards(rows);
     for (const b of rows) {
       const r = {
-        ...shapeRow(b, lookup, revealed),
+        ...shapeRow(b, lookup, revealed, giftCards),
         address: b.space_address || "",
         guest_fee_cents: cents(b.service_fee),
         commission_cents: cents(b.sniffspace_fee),
-        discount_title: b.discount_title || "",
+        discount_title: revealed ? String(b.discount_title || "").trim() : maskCoupon(b.discount_title),
         host_earns_cents: hostEarnsCents(b),
         cancel_reason: toDisplayText(b.cancel_reason),
       };
@@ -502,4 +563,4 @@ const writeExport = async (res, prepared, actor, isClosed) => {
   return written;
 };
 
-module.exports = { LOG_WORDS, list, getOne, prepareExport, writeExport, shapeRow, hostEarnsCents, ledgerKey, keyCandidates, statusOf, STATUS_LABELS, PAYMENT_LABELS, CANCELLED_BY_LABELS };
+module.exports = { bookingStatusTabs, LOG_WORDS, list, getOne, prepareExport, writeExport, shapeRow, hostEarnsCents, ledgerKey, keyCandidates, statusOf, STATUS_LABELS, PAYMENT_LABELS, CANCELLED_BY_LABELS };

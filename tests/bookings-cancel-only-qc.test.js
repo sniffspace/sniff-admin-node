@@ -65,7 +65,7 @@ test("the preview quotes the guest wallet credit without writing", async () => {
   const r = await cancelOnly.preview(47062);
   assert.equal(r.status, "1");
   assert.equal(r.data.moves_money, true);
-  assert.equal(r.data.sends_nothing, true);
+  assert.equal(r.data.sends_nothing, false);
   assert.equal(r.data.bookings.length, 1);
   assert.equal(r.data.bookings[0].code, "50047062");
   assert.equal(r.data.bookings[0].role, "main");
@@ -235,3 +235,102 @@ for (const choice of [false, undefined]) {
     assert.equal(db.activity[0].newData.automatic_credit, false);
   });
 }
+
+/* ---------------- the cancellation emails (owner, 7 December 2026: "email bhi jana chaiyye old myadmin ki tarah") ---------------- */
+
+const guard = require("../src/services/send-guard.service");
+const laravel = require("../src/services/laravel.service");
+const { identity } = require("../src/services/identity.service");
+
+/** Replaces the three doors a send goes through with fakes, so nothing can leave this process. */
+const mailDoors = ({ blocked = false, send } = {}) => {
+  const sent = [];
+  const keep = { lookup: identity.lookup, send: laravel.sendEmail, blocked: guard.isBlocked };
+  identity.lookup = async (ids) => ({ ok: true, byId: new Map(ids.map((i) => [Number(i), { lastname: `Surname${i}`, email: `p${i}@example.com` }])) });
+  laravel.sendEmail = send || (async (msg) => (sent.push(msg), { sent: true }));
+  guard.isBlocked = () => blocked;
+  return { sent, restore: () => { identity.lookup = keep.lookup; laravel.sendEmail = keep.send; guard.isBlocked = keep.blocked; } };
+};
+
+test("emails: the preview says who will be emailed", async () => {
+  const r = await cancelOnly.preview(47062);
+  assert.deepEqual(r.data.emails_to, ["guest", "host"]);
+});
+
+test("emails: a cancellation emails the guest and the host only - as the old admin did - after the booking is cancelled", async () => {
+  const m = mailDoors();
+  try {
+    const r = await cancelOnly.cancelBooking(47062, BODY(), ACTOR);
+    assert.equal(r.status, "1");
+    assert.deepEqual(m.sent.map((x) => [x.to, x.subject]), [["p700@example.com", "Cancel Booking #50047062"], ["p501@example.com", "Cancel Booking #50047062"]]);
+    assert.deepEqual(r.data.emails.map((e) => [e.recipient, e.sent]), [["guest", true], ["host", true]]);
+    /* the wallet really was credited $20.00, so the guest reads that credit */
+    assert.match(m.sent[0].html, /Total credit/);
+    assert.match(m.sent[0].html, /\$20\.00/);
+    assert.doesNotMatch(m.sent[1].html, /Total credit/, "the host is not told the guest's credit");
+    assert.match(m.sent[1].html, /Donna Surname700/);
+    assert.match(r.message, /emailed/i);
+  } finally {
+    m.restore();
+  }
+});
+
+test("emails: with settlement None the guest is told of no credit", async () => {
+  const m = mailDoors();
+  try {
+    const r = await cancelOnly.cancelBooking(47062, BODY({ automatic_credit: false }), ACTOR);
+    assert.equal(r.status, "1");
+    assert.equal(m.sent.length, 2);
+    assert.doesNotMatch(m.sent[0].html, /Total credit|issued a credit/);
+  } finally {
+    m.restore();
+  }
+});
+
+test("emails: while sending is switched off nothing reaches the mail service, and the answer says so", async () => {
+  const m = mailDoors({ blocked: true, send: async () => { throw new Error("must not be called"); } });
+  try {
+    const r = await cancelOnly.cancelBooking(47062, BODY(), ACTOR);
+    assert.equal(r.status, "1");
+    assert.ok(r.data.emails.every((e) => e.blocked === true && e.sent === false));
+    assert.match(r.message, /not sent/i);
+  } finally {
+    m.restore();
+  }
+});
+
+test("emails: a mail service that fails never undoes or fails the cancellation", async () => {
+  const m = mailDoors({ send: async () => { throw new Error("socket hang up"); } });
+  try {
+    const r = await cancelOnly.cancelBooking(47062, BODY(), ACTOR);
+    assert.equal(r.status, "1");
+    assert.equal(of("booking").length, 1);
+    assert.ok(r.data.emails.every((e) => e.sent === false && e.reason));
+  } finally {
+    m.restore();
+  }
+});
+
+test("emails: a refused cancellation emails nobody", async () => {
+  const m = mailDoors();
+  try {
+    db.booking = B({ booking_status: "3" });
+    const r = await cancelOnly.cancelBooking(47062, BODY(), ACTOR);
+    assert.equal(r.status, "0");
+    assert.equal(m.sent.length, 0);
+  } finally {
+    m.restore();
+  }
+});
+
+test("emails: friends' bookings cancelled with the parent each get their own two emails", async () => {
+  const m = mailDoors();
+  try {
+    db.friends = [B({ id: 47063, booking_id: "50047063", user_id: 701, ref_id: 47062 })];
+    const r = await cancelOnly.cancelBooking(47062, BODY(), ACTOR);
+    assert.equal(r.status, "1");
+    assert.deepEqual(m.sent.map((x) => x.to), ["p700@example.com", "p501@example.com", "p701@example.com", "p501@example.com"]);
+  } finally {
+    m.restore();
+  }
+});

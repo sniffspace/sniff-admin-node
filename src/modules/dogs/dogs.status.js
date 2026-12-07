@@ -14,26 +14,51 @@ const namePattern = /^[A-Za-z0-9À-ÖØ-öø-ÿ'’. \-()/,"“”&!@`]+$/;
 const breedPattern = /^[A-Za-zÀ-ÖØ-öø-ÿ'’. -]+$/;
 const dayKey = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : value == null ? '' : String(value).slice(0, 10);
 const normal = (value) => value === '' ? null : value;
+const REQUIRED_MESSAGES = Object.freeze({
+  birthdate: "Please select the dog's birthdate.", gender: "Please select the dog's gender.",
+  vaccinationdate: 'Please select the vaccination due date.', size: 'Please select the size of your dog.',
+});
 const arrayValue = (value) => { try { return Array.isArray(value) ? value : JSON.parse(value || '[]'); } catch { return []; } };
 
+/**
+ * The new system's own rule and words for a changed dog field (owner, 3 Dec 2026: validation and blocked words
+ * as in the new system): sniff-node's createDogSchema checks, in its order, plus the app form's own
+ * minimums (breed 3, description 6). An unchanged old value is never checked, so legacy dogs stay editable.
+ *
+ * @param {string} key - The dtm_dogs column being changed.
+ * @param {*} value - Its new value.
+ * @returns {string|null} The message to show under the field, or null when the value is allowed.
+ */
 const strictChangeError = (key, value) => {
+  // Only a changed value is checked, so an empty value here was emptied by this edit (a legacy dog that never had
+  // one is unchanged and stays editable). The app requires these four, in these words (sniff-node createDogSchema).
+  if (Object.hasOwn(REQUIRED_MESSAGES, key) && (value == null || value === '')) return REQUIRED_MESSAGES[key];
   if (key === 'name') {
-    if (!value || value.length > 15 || !namePattern.test(value) || (value.match(/['’.-]/g) || []).length > 2)
-      return 'Dog name must be 1 to 15 characters using letters, numbers and common name punctuation.';
-  }
-  /* BUG-2827 - the app's restricted words (contact details, brand words) on a changed value; an unchanged old value stays. */
-  if (key === 'name' && value) {
+    if (!value) return 'Please enter the dog name.';
+    if (value.length > 15) return 'Maximum 15 characters allowed for dog name';
+    if (!namePattern.test(value)) return 'Dog name can only contain letters, numbers, spaces and common name punctuation';
+    if ((value.match(/['’.-]/g) || []).length > 2) return "Dog name can contain at most 2 of the special characters ' ’ - .";
     const words = restrictedWords(value, RESTRICTED_NAME_WORDS, RESTRICTED_NAME_EXCEPT);
-    if (words.length) return `"${wordList(words)}" is not allowed in a dog name. Please use different wording.`;
+    if (words.length) return `“${wordList(words)}” is not allowed in a name. Please use your real name.`;
+  }
+  if (key === 'breed' && value) {
+    if (value.length < 3) return 'Minimum 3 characters required';
+    if (value.length > 22) return 'Maximum 22 characters allowed for breed';
+    if (!breedPattern.test(value)) return "Breed can only contain letters, spaces and ' - . characters";
+  }
+  if (key === 'description' && value) {
+    if (value.length < 6) return 'Minimum 6 characters required';
+    if (value.length > 2000) return 'Maximum 2000 characters allowed for description';
   }
   if ((key === 'breed' || key === 'description') && value) {
     const words = restrictedWords(value, RESTRICTED_FREE_TEXT_WORDS);
-    if (words.length) return `"${wordList(words)}" is not allowed here. Please use different wording.`;
+    if (words.length) return `“${wordList(words)}” is not allowed here. Please use different wording.`;
   }
-  if (key === 'breed' && value && (value.length > 22 || !breedPattern.test(value))) return 'Breed must be up to 22 letters with spaces and simple punctuation.';
-  if (key === 'description' && value && value.length > 2000) return 'Description can be up to 2000 characters.';
   if (key === 'weight' && value != null && value > 200) return 'Weight cannot exceed 200 kg.';
-  if (key === 'birthdate' && value && value > siteNow().slice(0, 10)) return 'Birthdate cannot be in the future.';
+  /* The app's date rules (sniff-react dynamic-json-form getDateRule): a date of birth is a past day (today is refused),
+     a changed vaccination due date is a day after today. */
+  if (key === 'birthdate' && value && dayKey(value) >= siteNow().slice(0, 10)) return 'Date of birth must be a past date';
+  if (key === 'vaccinationdate' && value && dayKey(value) <= siteNow().slice(0, 10)) return 'Vaccination due date must be a future date';
   return null;
 };
 
@@ -66,29 +91,49 @@ const edit = async (id, input, actor, file) => {
         next = next ? 1 : 0;
         if (Number(previous || 0) === next) continue;
       } else if (String(previous ?? '') === String(next ?? '')) continue;
+      // The validator trims what is sent, so a stored value with stray spaces comes back trimmed: still unchanged,
+      // and an untouched legacy value is never checked against today's rules.
+      else if (typeof previous === 'string' && typeof next === 'string' && previous.trim() === next) continue;
       const error = strictChangeError(key, next);
-      if (error) return fail(422, 'dog_validation', error);
+      // The field is named, so the form shows the message under it (owner, 3 Dec 2026).
+      if (error) return { ...fail(422, 'dog_validation', error), data: { field: key } };
       changes[key] = { from: previous, to: next };
       params[key] = next;
+    }
+    /* Status on the edit form, as in myAdmin's dog edit (owner, 3 Dec 2026): switched on or off in the same save,
+       with the same upcoming-booking guard as the Deactivate button. */
+    if (Object.hasOwn(input, 'active') && (Number(dog.isactive) === 1) !== input.active) {
+      if (!input.active) {
+        const [bookings] = await sequelize.query(pendingBookingSql, { replacements: { dogId: id, ownerId: dog.userid }, transaction });
+        if (bookings.length) return { ...fail(409, 'dog_has_booking', 'This dog is part of an upcoming booking and cannot be deactivated.'), data: { field: 'active' } };
+      }
+      changes.isactive = { from: Number(dog.isactive) === 1 ? 1 : 0, to: input.active ? 1 : 0 };
+      params.isactive = input.active ? 1 : 0;
+    }
+    /* Suspension (myAdmin's "Profile status": Suspend / Resume). A choice made on the form wins; without one, a changed
+       vaccination date decides it, as in the app (a date before today suspends). */
+    const dateChanged = Object.hasOwn(changes, 'vaccinationdate');
+    if (Object.hasOwn(input, 'suspended') || dateChanged) {
+      const due = dayKey(dateChanged ? params.vaccinationdate : dog.vaccinationdate);
+      const next = Object.hasOwn(input, 'suspended') ? (input.suspended ? '1' : '0') : (due && due < siteNow().slice(0, 10) ? '1' : '0');
+      if (String(dog.suspend ?? '') !== next) {
+        changes.suspend = { from: dog.suspend, to: next };
+        params.suspend = next;
+      }
     }
     if (uploaded) {
       changes.dog_image_url = { from: dog.dog_image_url, to: uploaded.data.value };
       params.dog_image_url = uploaded.data.value;
     }
     if (!Object.keys(changes).length) return ok('Dog profile is already up to date.', 'dog_saved', { id, changed: false });
-    if (Object.hasOwn(changes, 'vaccinationdate')) {
-      const due = dayKey(params.vaccinationdate);
-      params.suspend = due && due < siteNow().slice(0, 10) ? '1' : '0';
-      changes.suspend = { from: dog.suspend, to: params.suspend };
-      for (const column of REMINDER_COLUMNS) params[column] = null;
-    }
     // Every SQL column comes only from the frozen allowlist above.
     const assignments = Object.keys(params).filter((k) => EDIT_COLUMNS.includes(k)).map((k) => `${k} = :${k}`);
     if (uploaded) assignments.push('dog_image_url = :dog_image_url');
-    if (Object.hasOwn(params, 'suspend')) {
-      assignments.push('suspend = :suspend');
-      for (const column of REMINDER_COLUMNS) assignments.push(`${column} = NULL`);
-    }
+    if (Object.hasOwn(params, 'isactive')) assignments.push('isactive = :isactive');
+    if (Object.hasOwn(params, 'suspend')) assignments.push('suspend = :suspend');
+    /* Only a new vaccination date starts a new reminder cycle. A manual Suspend/Resume keeps the stamps, so a reminder
+       already sent for the same date can never go out twice. */
+    if (dateChanged) for (const column of REMINDER_COLUMNS) assignments.push(`${column} = NULL`);
     await sequelize.query(`UPDATE dtm_dogs SET ${assignments.join(', ')}, updated_by = :ownerId, updated_date = :updated WHERE id = :id`, { replacements: params, transaction });
     await sequelize.query(`INSERT INTO dtm_dog_logs (dog_id, user_id, actor_role, action, summary, changes, metadata, createdAt)
       VALUES (:id, :ownerId, 'system', 'UPDATE', :summary, :changes, :metadata, :created)`, {

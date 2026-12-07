@@ -49,7 +49,7 @@ test('validation: what the dtm_dogs columns cannot hold is refused in the app\'s
     [{ name: 'Жучка' }, /standard letters/],
     [{ name: 'Rex', breed: 'Lab 🐶' }, /emoji and special symbols/],
     [{ name: 'Rex', description: 'Loves 🎾' }, /emoji and special symbols/],
-    [{ name: 'Rex<b>' }, /cannot contain < or >/],
+    [{ name: 'Rex<b>' }, /cannot contain the < or > characters/], // the new system's words (owner, 3 Dec 2026)
     [{ name: '' }, /enter the dog name/i],
   ]) {
     const { error } = v.edit.validate(body);
@@ -65,11 +65,12 @@ test('validation: what the dtm_dogs columns cannot hold is refused in the app\'s
 test('changed values: the app\'s restricted words refuse a name, breed or description; "dog" itself stays allowed', () => {
   assert.equal(strictChangeError('name', 'Rex'), null);
   assert.equal(strictChangeError('name', 'Dog'), null, 'the word dog is excepted in the name list');
-  assert.match(String(strictChangeError('name', 'Sniffspace')), /not allowed in a dog name/);
+  // The new system's words for a blocked name word (owner, 3 Dec 2026), the same sentence the app shows.
+  assert.match(String(strictChangeError('name', 'Sniffspace')), /“Sniffspace” is not allowed in a name\. Please use your real name\./);
   assert.match(String(strictChangeError('breed', 'Rspca mix')), /not allowed here/);
   assert.match(String(strictChangeError('description', 'Ask MyGov about him')), /not allowed here/);
   assert.equal(strictChangeError('description', 'Loves the park'), null);
-  assert.match(String(strictChangeError('name', 'R'.repeat(16))), /1 to 15 characters/);
+  assert.match(String(strictChangeError('name', 'R'.repeat(16))), /Maximum 15 characters allowed for dog name/); // the new system's words (owner, 3 Dec 2026)
 });
 
 test('an owner row that no longer exists: shaped as missing, never linked as #0, never looked up', async () => {
@@ -82,9 +83,11 @@ test('an owner row that no longer exists: shaped as missing, never linked as #0,
   assert.equal(helper.shapeDog(ROW({ gender: 'others' }), null, false).gender, 'others', 'an unknown value is shown as stored');
   assert.equal(helper.shapeDog(ROW({ gender: '' }), null, false).gender, null);
 
+  /* After the code a list reads its people through identity.forList (owner, 4 Dec 2026), never the record page's read. */
   const asked = [];
-  const saved = identity.lookup;
-  identity.lookup = async (ids) => { asked.push(ids); return { ok: true, byId: new Map() }; };
+  const saved = { lookup: identity.lookup, forList: identity.forList };
+  identity.lookup = async () => { throw new Error('a list never uses the read of a record page'); };
+  identity.forList = async (ids) => { asked.push(ids); return { ok: true, byId: new Map(), pending: new Set() }; };
   try {
     const { queries } = require('../src/modules/dogs/dogs.queries');
     const old = { list: queries.list, count: queries.count };
@@ -96,7 +99,7 @@ test('an owner row that no longer exists: shaped as missing, never linked as #0,
       assert.equal(out.rows[0].owner.missing, true);
       assert.equal(out.rows[1].owner.identity, 'missing', 'asked, not found in the store');
     } finally { Object.assign(queries, old); }
-  } finally { identity.lookup = saved; }
+  } finally { Object.assign(identity, saved); }
 });
 
 test('create: the new dog is switched OFF and marked draft; the owner must be an active dog account; dogs_count goes up', async () => {

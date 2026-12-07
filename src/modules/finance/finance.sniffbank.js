@@ -20,7 +20,7 @@ const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const lockHelper = require("../../helpers/lock.helper");
 const log = require("../../helpers/log.helper");
-const { utcNow, dayStartUtc } = require("../../helpers/clock.helper");
+const { utcNow, dayStartUtc, siteDayOf } = require("../../helpers/clock.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
@@ -162,7 +162,8 @@ const shapeMovement = (r, person, booking) => ({
   amount_cents: cents(r.amount),
   balance_cents: cents(r.balance),
   booking: Number(r.booking_id) ? { key: Number(r.booking_id), id: Number(booking?.id) || null } : null,
-  booking_date: dayOf(r.booking_date),
+  /* A TIMESTAMP holding the visit day as a real instant (the old site saved Sydney midnight): its Sydney day (BUG-3326). */
+  booking_date: siteDayOf(r.booking_date),
   created_at: isoOf(r.created_date),
   created_space_time: spaceTime(r.created_date, booking),
   receipt: String(r.is_receipt) === "1" ? String(r.receipt_id || "") : null,

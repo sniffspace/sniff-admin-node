@@ -2,9 +2,8 @@ const response = require("../../helpers/response.helper");
 const { parseListQuery } = require("../../helpers/pagination.helper");
 const helper = require("./access.helper");
 const identityAccess = require("../../services/identity-access.service");
-/* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
-   a record's own page shows real details. */
-const LIST_MASKED = false;
+/* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
+   replaces the 26 Nov rule that kept them masked). */
 
 const answer = (res, result) =>
   result.status === "1"
@@ -26,7 +25,7 @@ exports.deleteRole = async (req, res) => answer(res, await helper.deleteRole(idO
 exports.listAdmins = async (req, res) => {
   const q = req.validQuery || {};
   const paging = parseListQuery(q, { sortable: helper.ADMIN_SORTS, defaultSort: "id", defaultOrder: "asc" });
-  const result = await helper.listAdmins({ ...paging, search: q.search, role_id: q.role_id, active: q.active, two_fa: q.two_fa, revealed: LIST_MASKED });
+  const result = await helper.listAdmins({ ...paging, search: q.search, role_id: q.role_id, active: q.active, two_fa: q.two_fa, revealed: revealed(req) });
   return response.list(res, "Admin users", "admin_list", result);
 };
 exports.updateAdmin = async (req, res) => answer(res, await helper.updateAdmin(idOf(req), req.validBody, actor(req), revealed(req)));

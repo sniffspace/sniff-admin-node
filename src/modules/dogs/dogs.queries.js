@@ -1,18 +1,58 @@
 const { sequelize } = require('../../bootstrap/database');
 
-const SORTS = Object.freeze({ id: 'd.id', name: 'd.name', breed: 'd.breed', created: 'd.createddate', vaccination: 'd.vaccinationdate',
-  status: "(CASE WHEN d.draft = 1 THEN 1 WHEN COALESCE(d.isactive, 0) <> 1 THEN 2 WHEN d.suspend IS NULL OR d.suspend = '' THEN 3 WHEN d.suspend = '1' THEN 4 WHEN d.vaccinationdate < :today THEN 5 ELSE 6 END)" });
+/* A dog's status, worked out ONCE, here in SQL, in the order the admin has always used: a draft, a dog
+   its owner switched off, an unknown suspension value, a suspended dog, an expired vaccination date,
+   otherwise active. The list's badge and row colour, its Status filter and its Status sort all come
+   from this one expression, so they can never disagree (owner, 3 Dec 2026: no mismatch anywhere).
+   `:today` is the site day (Sydney), as everywhere else in this module. */
+/* "Draft" is the admin's own label for a dog it created that is still switched off; the app never reads the
+   draft flag, so once the dog is switched on (here or in the app) it shows its real status. */
+const STATE_SQL = `(CASE WHEN d.draft = 1 AND COALESCE(d.isactive, 0) <> 1 THEN 'draft'
+  WHEN COALESCE(d.isactive, 0) <> 1 THEN 'inactive'
+  WHEN d.suspend IS NULL OR d.suspend NOT IN ('0', '1') THEN 'review'
+  WHEN d.suspend = '1' THEN 'suspended'
+  WHEN d.vaccinationdate < :today THEN 'vaccination'
+  ELSE 'active' END)`;
+/** The statuses, in the order the Status sort puts them (ascending). */
+const STATES = Object.freeze(['draft', 'inactive', 'review', 'suspended', 'vaccination', 'active']);
+const STATE_RANK_SQL = `(CASE ${STATE_SQL} ${STATES.map((key, i) => `WHEN '${key}' THEN ${i + 1}`).join(' ')} END)`;
+
+/* Every column of the list sorts here, on the server (owner, 3 Dec 2026: every sort comes from the API).
+   `by` is what is compared, `empty` marks a row with nothing to show in that column - those rows go
+   last whichever way the column is sorted - and every order ends on d.id, the table's one unique key,
+   so paging can never repeat or skip a dog (BUG-1973). `join`: the owner's row is needed to sort. */
+const SORTS = Object.freeze({
+  id: { by: ['d.id'] },
+  name: { by: ['d.name'], empty: "(d.name IS NULL OR TRIM(d.name) = '')" },
+  breed: { by: ['d.breed'], empty: "(d.breed IS NULL OR TRIM(d.breed) = '')" },
+  owner: { by: ['u.firstname', 'u.lastname', 'd.userid'], empty: "(u.id IS NULL OR u.firstname IS NULL OR TRIM(u.firstname) = '')", join: true },
+  gender: { by: ['LOWER(TRIM(d.gender))'], empty: "(d.gender IS NULL OR TRIM(d.gender) = '')" },
+  size: { by: ['d.size'], empty: '(d.size IS NULL OR d.size NOT IN (1, 2, 3, 4, 5))' },
+  vaccination: { by: ['d.vaccinationdate'], empty: '(d.vaccinationdate IS NULL)' },
+  created: { by: ['d.createddate'], empty: '(d.createddate IS NULL)' },
+  status: { by: [STATE_RANK_SQL] },
+});
 const escapeLike = (s) => String(s).replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * The ORDER BY of the list: empty values last, then the column in the asked direction, then the id.
+ *
+ * @param {{ sort?: string, order?: string }} paging - The validated sort key and direction.
+ * @returns {string} The ORDER BY clause, without the keywords.
+ */
 const orderBy = ({ sort, order }) => {
-  const column = SORTS[sort] || SORTS.id;
+  const { by, empty } = SORTS[sort] || SORTS.id;
   const direction = order === 'asc' ? 'ASC' : 'DESC';
-  return column === 'd.id' ? `d.id ${direction}` : `${column} ${direction}, d.id ${direction}`;
+  if (by[0] === 'd.id') return `d.id ${direction}`;
+  return [...(empty ? [`${empty} ASC`] : []), ...by.map((column) => `${column} ${direction}`), `d.id ${direction}`].join(', ');
 };
 
 const buildWhere = (f = {}) => {
   const clauses = [];
   const params = {};
   if (f.owner_id) { clauses.push('d.userid = :ownerId'); params.ownerId = f.owner_id; }
+  // The status shown on the badge, worked out by the same expression the list shows.
+  if (f.state) { clauses.push(`${STATE_SQL} = :state`); params.state = f.state; params.today = f.today; }
   // BUG-2827 - live holds 'Male'/'Female' on 2,635 dogs beside 'male'/'female': matched by value, any case.
   if (f.gender) { clauses.push('LOWER(TRIM(d.gender)) = :gender'); params.gender = f.gender; }
   if (f.size) { clauses.push('d.size = :size'); params.size = f.size; }
@@ -24,7 +64,8 @@ const buildWhere = (f = {}) => {
   if (f.status === 'published') clauses.push('(d.draft = 0 OR d.draft IS NULL)');
   if (f.suspended === '1') clauses.push("d.suspend = '1'");
   if (f.suspended === '0') clauses.push("d.suspend = '0'");
-  if (f.suspended === 'invalid') clauses.push("(d.suspend IS NULL OR d.suspend = '')");
+  // "Needs review" is any value that is neither '0' nor '1' - the same test the status uses.
+  if (f.suspended === 'invalid') clauses.push("(d.suspend IS NULL OR d.suspend NOT IN ('0', '1'))");
   if (f.vaccination === 'expired') { clauses.push('d.vaccinationdate < :today'); params.today = f.today; }
   if (f.vaccination === 'current') { clauses.push('d.vaccinationdate >= :today'); params.today = f.today; }
   if (f.vaccination === 'missing') clauses.push('d.vaccinationdate IS NULL');
@@ -70,10 +111,14 @@ const buildWhere = (f = {}) => {
   return { sql: clauses.length ? clauses.join(' AND ') : '1 = 1', params };
 };
 
+/* The status and the three flags the dog's page explains it with are read from SQL, by the same
+   tests as the status filter and sort, so the page, the list, the filter and the sort agree. */
 const COLUMNS = `d.id, d.dogid, d.userid, d.name, d.size, d.description, d.birthdate, d.gender, d.breed,
   d.weight, d.vaccinationdate, d.desexed, d.socialisation, d.energylevel, d.training_level,
   d.behaviourtraits, d.favouriteactivities, d.dog_image_url, d.draft, d.dogwaiver, d.dogwaivertime,
   d.createddate, d.updated_date, d.isactive, d.suspend, d.avg_rating, d.total_review,
+  ${STATE_SQL} AS state_key, (d.suspend = '1') AS is_suspended, (d.suspend IS NULL OR d.suspend NOT IN ('0', '1')) AS is_suspension_unknown,
+  (d.vaccinationdate < :today) AS is_vaccination_expired,
   u.firstname, u.lastname AS masked_lastname, u.email AS masked_email, u.mobile AS masked_mobile, u.id AS owner_row_id`;
 const FROM = 'FROM dtm_dogs d LEFT JOIN dtm_user u ON u.id = d.userid';
 const hint = '/*+ MAX_EXECUTION_TIME(8000) */';
@@ -90,17 +135,19 @@ const queries = {
   },
   async list(f, paging) {
     const w = buildWhere(f);
+    // The owner's row joins the page query only when the page is sorted by the owner.
+    const ownerJoin = (SORTS[paging.sort] || SORTS.id).join ? ' LEFT JOIN dtm_user u ON u.id = d.userid' : '';
     // Page IDs first, then fetch wide dog/owner columns for only those IDs.
-    return select(`SELECT ${hint} ${COLUMNS} FROM (SELECT d.id FROM dtm_dogs d WHERE ${w.sql} ORDER BY ${orderBy(paging)} LIMIT :limit OFFSET :offset) page JOIN dtm_dogs d ON d.id = page.id LEFT JOIN dtm_user u ON u.id = d.userid ORDER BY ${orderBy(paging)}`,
-      { ...w.params, ...(paging.sort === 'status' ? { today: f.today } : {}), limit: paging.limit, offset: paging.offset });
+    return select(`SELECT ${hint} ${COLUMNS} FROM (SELECT d.id FROM dtm_dogs d${ownerJoin} WHERE ${w.sql} ORDER BY ${orderBy(paging)} LIMIT :limit OFFSET :offset) page JOIN dtm_dogs d ON d.id = page.id LEFT JOIN dtm_user u ON u.id = d.userid ORDER BY ${orderBy(paging)}`,
+      { ...w.params, today: f.today, limit: paging.limit, offset: paging.offset });
   },
   async count(f) {
     const w = buildWhere(f);
     const [row] = await select(`SELECT ${hint} COUNT(*) AS n FROM dtm_dogs d WHERE ${w.sql}`, w.params);
     return Number(row.n || 0);
   },
-  async one(id) {
-    const rows = await select(`SELECT ${hint} ${COLUMNS} ${FROM} WHERE d.id = :id`, { id });
+  async one(id, today) {
+    const rows = await select(`SELECT ${hint} ${COLUMNS} ${FROM} WHERE d.id = :id`, { id, today });
     return rows[0] || null;
   },
   async exportChunk(f, beforeId, limit = 500) {
@@ -112,4 +159,4 @@ const queries = {
   },
 };
 
-module.exports = { queries, buildWhere, orderBy, SORTS };
+module.exports = { queries, buildWhere, orderBy, SORTS, STATE_SQL, STATES };
