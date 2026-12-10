@@ -106,10 +106,15 @@ const ledgerSide = Joi.object({
 const refundBookingBody = Joi.object({
   reason: freeText("A reason", 255).min(1).required().messages({ "string.min": "Please enter a reason." }),
   entries: Joi.object()
-    .pattern(/^\d{1,10}$/, Joi.object({ guest: ledgerSide, host: ledgerSide }).min(1).messages({ "object.min": "Enter the guest's side, the host's side, or both." }))
+    .pattern(/^\d{1,10}$/, Joi.object({
+      guest: ledgerSide,
+      host: ledgerSide,
+      /* A gift card's share goes back onto the card (never into the wallet): an amount only, always a put-back. */
+      gift_card: Joi.object({ amount_cents: centsField("The gift card amount").min(1).required().messages({ "number.min": "The amount must be at least $0.01.", "any.required": "Enter the amount." }) }),
+    }).min(1).messages({ "object.min": "Enter the guest's side, the host's side or the gift card." }))
     .min(1)
     .required()
-    .messages({ "object.min": "Enter what the guest gets back, what the host is charged, or both.", "any.required": "Enter what the guest gets back, what the host is charged, or both." }),
+    .messages({ "object.min": "Enter what the guest gets back, what the host is charged or what goes back onto the gift card.", "any.required": "Enter what the guest gets back, what the host is charged or what goes back onto the gift card." }),
 });
 
 /* New financial instructions confirm the amounts returned by the cancellation preview. */

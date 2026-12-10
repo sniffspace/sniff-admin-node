@@ -80,6 +80,13 @@ const positiveInt = (value, fallback) => {
   return Number.isInteger(number) && number > 0 ? number : fallback;
 };
 
+/**
+ * The port this admin server listens on: PORT, else 3004.
+ *
+ * @returns {number} The port.
+ */
+const adminPort = () => positiveInt(process.env.PORT, 3004);
+
 module.exports = {
   NODE_ENVS,
   REQUIRED_KEYS,
@@ -91,4 +98,5 @@ module.exports = {
   isProduction,
   isTest,
   positiveInt,
+  adminPort,
 };

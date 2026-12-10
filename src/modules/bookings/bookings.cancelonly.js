@@ -7,6 +7,7 @@ const { STATUS_LABELS, statusOf } = require("./bookings.helper");
 const lockHelper = require("../../helpers/lock.helper");
 const log = require("../../helpers/log.helper");
 const mail = require("./bookings.mail");
+const guard = require("../../services/send-guard.service");
 const { utcNow } = require("../../helpers/clock.helper");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
@@ -39,38 +40,60 @@ const shape = (b) => ({
   log_row_action: String(b.booking_status) === COMPLETED ? "replaces_completed_row" : "inserts_cancel_row",
 });
 
+const money = (c) => `$${(c / 100).toFixed(2)}`;
+
 /**
  * Calculates outstanding movements and identifies accounts needing review.
  *
  * @param {object} booking - The individual booking row.
  * @param {boolean} includeHost - Whether to include the host's ledger.
- * @param {object} [transaction] - The existing transaction during confirmation.
- * @returns {Promise<object>} The outstanding amounts in cents and any reconciliation issues.
+ * @param {object} [transaction] - The existing transaction during confirmation (the gift card is then locked).
+ * @returns {Promise<object>} The outstanding amounts in cents (guest = wallet, gift = onto the card,
+ *   host = taken back from the host) and any reconciliation issues.
  */
 async function quoteFor(booking, includeHost, transaction) {
-  const [prior, rows] = await Promise.all([
+  const amounts = settlement.amounts(booking);
+  const [prior, rows, card] = await Promise.all([
     settlement.posted(booking, transaction),
     includeHost ? settlement.hostRows(booking, transaction) : [],
+    amounts.giftCard > 0 ? settlement.giftCardState(booking, transaction) : null,
   ]);
-  const amounts = settlement.amounts(booking);
   const hostPosted = includeHost ? settlement.hostDebited(rows, prior) : 0;
+  const held = includeHost ? settlement.hostReceived(rows) : 0;
   const price = booking.sub_total ?? booking.total_price;
   const hasPrice = price != null && String(price).trim() !== "" && Number.isFinite(Number(price)) && Number(price) >= 0 &&
     booking.service_fee != null && Number.isFinite(Number(booking.service_fee)) && ["1", "4"].includes(String(booking.booking_status));
   const priceIssue = hasPrice ? null : "A confirmed booking amount is unavailable.";
-  const guestIssue = priceIssue || (Number(booking.user_id) > 0 ? null : "The guest wallet could not be identified.");
+  const guestIssue = priceIssue || (Number(booking.user_id) > 0 ? null : "The guest wallet could not be identified.")
+    || (amounts.giftCard > 0 && !card ? "The gift card this booking used no longer exists, so its share cannot be put back. Settle this booking by hand." : null);
   let hostIssue = priceIssue;
   if (!hostIssue && !(Number(booking.space_owner_id) > 0)) hostIssue = "The host earnings account could not be identified.";
   if (!hostIssue && rows.some(row => row.ownership_unconfirmed && (row.type === "d" || /reversal/i.test(row.description || "")))) {
     hostIssue = "A previous host entry uses a shared booking number. Its visit must be verified.";
   }
-  const guest = Math.max(0, amounts.guest - prior.netCredited);
-  const host = includeHost ? Math.max(0, amounts.hostDebit - hostPosted) : 0;
-  const guestZero = prior.netCredited > 0 ? "The guest has already received the refundable amount." : "No guest credit is due after the booking fee.";
-  const hostZero = hostPosted > 0 ? "The host debit has already been recorded." : "No host earnings debit is due.";
+  if (!hostIssue && rows.some(row => row.completion_unclear)) hostIssue = settlement.COMPLETION_UNCLEAR;
+  /* The card takes back no more than its share less what is already back on it, and no more
+     than the card shows as used; what the card cannot take is never moved into the wallet. */
+  const giftLeft = card ? Math.max(0, amounts.giftCard - card.restored) : 0;
+  const gift = card ? Math.min(giftLeft, card.used) : 0;
+  const guest = Math.max(0, amounts.wallet - prior.netCredited);
+  const host = includeHost ? settlement.hostDue({ share: amounts.hostShare, held, debited: hostPosted }) : 0;
+  const guestZero = prior.netCredited > 0 ? "The guest has already received the refundable amount."
+    : amounts.guest === 0 && String(booking.payment_method) === "3" ? "Nothing was paid for this booking, so no credit is due."
+      : amounts.guest > 0 && amounts.wallet === 0 ? "The whole refund goes back onto the gift card."
+        : "No guest credit is due after the booking fee.";
+  const giftNote = !card || amounts.giftCard === 0 ? null
+    : giftLeft === 0 ? "The gift card share is already back on the card."
+      : gift < giftLeft ? `The gift card shows only ${money(card.used)} used, so only ${money(gift)} can go back onto it.`
+        : null;
+  const hostZero = hostPosted > 0 && hostPosted >= Math.min(amounts.hostShare, held) ? "The host debit has already been recorded."
+    : held === 0 ? "The host has not been paid for this booking yet, so there is nothing to take back."
+      : amounts.hostShare === 0 ? "The host earned nothing from this booking, so there is nothing to take back."
+        : "No host earnings debit is due.";
   return {
-    booking, prior, guest, host, guestIssue, hostIssue,
+    booking, prior, amounts, guest, gift, host, guestIssue, hostIssue,
     guestNote: guestIssue || (guest === 0 ? guestZero : null),
+    giftNote: guestIssue ? null : giftNote,
     hostNote: hostIssue || (host === 0 ? hostZero : null),
   };
 }
@@ -84,8 +107,8 @@ async function quoteFor(booking, includeHost, transaction) {
  */
 function quoteToken(quotes, mode) {
   const both = mode === "host_debit_guest_credit";
-  const entries = quotes.map(({ booking, guest, host }) => [
-    Number(booking.id), String(booking.booking_status), Number(booking.user_id), guest,
+  const entries = quotes.map(({ booking, guest, gift, host }) => [
+    Number(booking.id), String(booking.booking_status), Number(booking.user_id), guest, Number(booking.discount_id || 0), gift,
     ...(both ? [Number(booking.space_owner_id), host] : []),
   ]).sort((a, b) => a[0] - b[0]);
   return createHash("sha256").update(JSON.stringify([mode, entries])).digest("hex");
@@ -104,8 +127,10 @@ const preview = async (id) => {
   const rows = quotes.map((q, i) => ({
     ...shape(q.booking),
     wallet_credit_cents: q.guestIssue ? null : q.guest,
+    gift_card_cents: q.guestIssue ? null : q.gift,
     host_debit_cents: q.hostIssue ? null : q.host,
     guest_credit_note: q.guestNote,
+    gift_card_note: q.giftNote,
     host_debit_note: q.hostNote,
     role: i === 0 ? "main" : "friend",
   }));
@@ -115,9 +140,11 @@ const preview = async (id) => {
       guest_credit: quotes.every(q => !q.guestIssue) ? quoteToken(quotes, "guest_credit") : null,
       host_debit_guest_credit: quotes.every(q => !q.guestIssue && !q.hostIssue) ? quoteToken(quotes, "host_debit_guest_credit") : null,
     },
-    moves_money: rows.some(row => row.wallet_credit_cents > 0 || row.host_debit_cents > 0),
+    moves_money: rows.some(row => row.wallet_credit_cents > 0 || row.gift_card_cents > 0 || row.host_debit_cents > 0),
     sends_nothing: false,
     emails_to: EMAILS_TO,
+    /* Said before the admin confirms, so the popup never promises an email the kill-switch will stop. */
+    emails_blocked: guard.isBlocked(),
   });
 };
 
@@ -144,10 +171,16 @@ const cancelBooking = async (id, body, actor) => {
 
   const result = await lockHelper.withNamedLocks([`booking-family:${rootId}`], BUSY, async (on) => {
     const members = automaticCredit ? await familyOf(first) : [];
-    const accountKeys = booking => [
-      "wallet:" + Number(booking.user_id),
-      ...(debitHost ? ["wallet:host:" + Number(booking.space_owner_id)] : []),
-    ];
+    /* The app's lock names (wallet:<guest>, wallet:host:<host>, giftcard:<id>), sorted: an admin
+       settlement and anything the app does to the same wallet or card wait for each other. */
+    const accountKeys = booking => {
+      const giftCardId = settlement.amounts(booking).giftCardId;
+      return [
+        "wallet:" + Number(booking.user_id),
+        ...(debitHost ? ["wallet:host:" + Number(booking.space_owner_id)] : []),
+        ...(giftCardId ? ["giftcard:" + giftCardId] : []),
+      ];
+    };
     const walletKeys = [...new Set(members.flatMap(accountKeys))].sort();
     return lockHelper.withNamedLocks(walletKeys, BUSY, async () => {
       try {
@@ -182,7 +215,11 @@ const cancelBooking = async (id, body, actor) => {
             const quote = quotes[index];
             const prior = quote?.prior;
             const credit = quote?.guest ?? 0;
+            const giftCents = quote?.gift ?? 0;
             const debit = quote?.host ?? 0;
+            /* The card's share first, as the app does (BUG-932), then the wallet. */
+            const restored = giftCents > 0 ? await cancellation.restoreGiftCard({ booking: x, amountCents: giftCents, transaction }) : 0;
+            if (restored !== giftCents) throw new Error("The gift card share could not be put back.");
             const wallet = credit > 0 ? await creditGuestWallet({ booking: x, amountCents: credit, transaction }) : null;
             const host = debit > 0 ? await cancellation.writeHostEntry({
               booking: x, transaction, receipt: true,
@@ -194,20 +231,20 @@ const cancelBooking = async (id, body, actor) => {
             await cancellation.writeBookingActivity({
               booking: x,
               action: "CANCELLED",
-              summary: `Cancelled for the ${body.side} by ${adminName}. ${automaticCredit ? "Guest wallet credit: " + (credit / 100).toFixed(2) + "." + (debitHost ? " Host earnings debit: " + (debit / 100).toFixed(2) + "." : "") : "Manual settlement selected."}`,
+              summary: `Cancelled for the ${body.side} by ${adminName}. ${automaticCredit ? "Guest wallet credit: " + (credit / 100).toFixed(2) + "." + (restored ? " Back onto the gift card: " + (restored / 100).toFixed(2) + "." : "") + (debitHost ? " Host earnings debit: " + (debit / 100).toFixed(2) + "." : "") : "Manual settlement selected."}`,
               changes: { booking_status: { from: was, to: CANCELLED } },
-              metadata: { by: "admin", admin_id: actor.id, admin_name: adminName, side: body.side, reason: body.reason, settlement_mode: mode, automatic_credit: automaticCredit, moved_money: credit > 0 || debit > 0, host: host && { ...host, type: "d", amount_cents: debit }, wallet_credit_cents: credit, wallet_row: wallet?.rowId || null, log_row: logRow.id },
+              metadata: { by: "admin", admin_id: actor.id, admin_name: adminName, side: body.side, reason: body.reason, settlement_mode: mode, automatic_credit: automaticCredit, moved_money: credit > 0 || restored > 0 || debit > 0, host: host && { ...host, type: "d", amount_cents: debit }, wallet_credit_cents: credit, wallet_row: wallet?.rowId || null, gift_card: restored ? { id: Number(x.discount_id), restored_cents: restored } : null, log_row: logRow.id },
               transaction,
             });
 
-            mailTargets.push({ booking: x, credit_cents: wallet?.rowId ? credit : 0 });
-            done.push({ host_debit_cents: debit, host_row: host?.row_id || null, wallet_credit_cents: credit, wallet_row: wallet?.rowId || null, id: Number(x.id), code: String(x.booking_id || "").trim(), was, log_row: logRow.id, replaced_completed_row: logRow.replaced_completed_row });
+            mailTargets.push({ booking: x, credit_cents: wallet?.rowId ? credit : 0, gift_card_cents: restored, full_credit_cents: quote ? quote.amounts.guest : 0 });
+            done.push({ host_debit_cents: debit, host_row: host?.row_id || null, wallet_credit_cents: credit, wallet_row: wallet?.rowId || null, gift_card_cents: restored, id: Number(x.id), code: String(x.booking_id || "").trim(), was, log_row: logRow.id, replaced_completed_row: logRow.replaced_completed_row });
           }
           cancelled = mailTargets;
-          const movedMoney = done.some(x => x.wallet_row || x.host_row);
+          const movedMoney = done.some(x => x.wallet_row || x.host_row || x.gift_card_cents > 0);
           const status = done.length === 1 ? "The booking is cancelled." : `${done.length} bookings are cancelled.`;
           const outcome = movedMoney
-            ? [done.some(row => row.wallet_row) && "Guest wallet credit recorded.", done.some(row => row.host_row) && "Host earnings debit recorded."].filter(Boolean).join(" ")
+            ? [done.some(row => row.wallet_row) && "Guest wallet credit recorded.", done.some(row => row.gift_card_cents > 0) && "Gift card share put back onto the card.", done.some(row => row.host_row) && "Host earnings debit recorded."].filter(Boolean).join(" ")
             : automaticCredit ? "No further ledger adjustment was due." : "Refunds, credits and debits can be recorded manually.";
           return ok(status + " " + outcome, "booking_cancelled", {
             side: body.side, bookings: done, moved_money: movedMoney, automatic_credit: automaticCredit, settlement_mode: mode, settlement_note: outcome,
@@ -215,6 +252,8 @@ const cancelBooking = async (id, body, actor) => {
         });
       } catch (error) {
         if (error.response) return error.response;
+        /* restoreGiftCard refuses with the cancel module's own answer (a card that has gone). */
+        if (error.answer) return error.answer;
         throw error;
       }
     }, { on });
@@ -238,6 +277,7 @@ const cancelBooking = async (id, body, actor) => {
       : ` ${sentCount} of ${emails.length} emails were sent; the others were not sent.`;
     result.data.emails = emails.map(({ booking_id, recipient, sent, blocked, skipped, reason }) => ({ booking_id, recipient, sent, ...(blocked ? { blocked } : {}), ...(skipped ? { skipped } : {}), ...(reason ? { reason } : {}) }));
     result.message += emailNote;
+    result.data.email_note = emailNote.trim();
     const codes = result.data.bookings.map((x) => `#${x.code}`).join(", ");
     await log.writeActivity({
       user: actor.user,

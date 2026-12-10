@@ -27,7 +27,9 @@ const PDF_MAX_BYTES = 10 * 1024 * 1024;
 const IMAGE_TYPES = new Map([[".jpg", "jpeg"], [".jpeg", "jpeg"], [".png", "png"], [".webp", "webp"]]);
 
 const text = (value) => (value === null || value === undefined ? "" : String(value).trim());
-const baseUrl = () => text(process.env.BACKEND_BASE_URL).replace(/\/+$/, "");
+// The app server, which serves the pictures and PDFs from its media folder. Not BACKEND_BASE_URL, which on
+// this admin server is its OWN address (email templates); owner, 8 Dec 2026: "rename to LIVE_BACKEND_BASE_URL".
+const baseUrl = () => text(process.env.LIVE_BACKEND_BASE_URL).replace(/\/+$/, "");
 const fileOf = (value) => path.posix.basename(text(value).replace(/\\/g, "/"));
 const publicUrl = (folder, name) => (fileOf(name) && baseUrl() ? `${baseUrl()}/media/${folder}/${encodeURIComponent(fileOf(name))}` : null);
 

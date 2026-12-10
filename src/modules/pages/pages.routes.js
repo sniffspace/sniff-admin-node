@@ -1,0 +1,29 @@
+// Page manager (owner, 8 Dec 2026): the app's content pages - draft, review, publish.
+// pages.view to read; pages.edit to save a draft, publish, discard, restore and upload a picture.
+const express = require("express");
+const multer = require("multer");
+const { requireAdmin, requirePermission } = require("../../middlewares/auth.middleware");
+const { validate } = require("../../middlewares/validate.middleware");
+const response = require("../../helpers/response.helper");
+const v = require("./pages.validator");
+const controller = require("./pages.controller");
+const { IMAGE_MAX_BYTES } = require("./pages.helper");
+
+/** One picture under "file" (plus the "path" field), refused in plain words when it is too large. */
+const onePicture = (req, res, next) =>
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: IMAGE_MAX_BYTES, files: 1, fields: 2, fieldSize: 1024 } }).single("file")(req, res, (error) => {
+    if (!error) return next();
+    return response.error(res, error.code === "LIMIT_FILE_SIZE" ? "The picture is too large. The limit is 5 MB." : "That file could not be read. Please choose one picture and try again.", 400, "file");
+  });
+
+const router = express.Router();
+router.use(requireAdmin);
+router.get("/", requirePermission("pages.view"), validate(v.list, "query"), controller.list);
+router.get("/:key", requirePermission("pages.view"), validate(v.key, "params"), controller.one);
+router.put("/:key/draft", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.draft), controller.saveDraft);
+router.post("/:key/publish", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.token), controller.publish);
+router.post("/:key/discard", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.token), controller.discard);
+router.post("/:key/restore", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.restore), controller.restore);
+router.post("/:key/picture", requirePermission("pages.edit"), validate(v.key, "params"), onePicture, validate(v.picture), controller.picture);
+
+module.exports = router;

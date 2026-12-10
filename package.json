@@ -27,6 +27,7 @@
     "multer": "^2.2.0",
     "mysql2": "^3.9.0",
     "pdfkit": "0.19.1",
+    "sanitize-html": "^2.18.2",
     "sequelize": "^6.37.0",
     "sharp": "^0.35.3",
     "tz-lookup": "^6.1.25"

@@ -34,9 +34,12 @@ beforeEach(() => {
   sqls = [];
   stored = ITEM();
   mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "media-qc-"));
-  Object.assign(saved, { query: sequelize.query, transaction: sequelize.transaction, check: laravel.checkEmailPassword, dir: process.env.APP_MEDIA_DIR, base: process.env.BACKEND_BASE_URL });
+  Object.assign(saved, { query: sequelize.query, transaction: sequelize.transaction, check: laravel.checkEmailPassword, dir: process.env.APP_MEDIA_DIR, base: process.env.LIVE_BACKEND_BASE_URL, own: process.env.BACKEND_BASE_URL });
   process.env.APP_MEDIA_DIR = mediaDir;
-  process.env.BACKEND_BASE_URL = "https://api.example.test/";
+  // The pictures are served by the app server (LIVE_BACKEND_BASE_URL); BACKEND_BASE_URL is this admin's own address
+  // (email templates) and must never be used for them (owner, 8 Dec 2026).
+  process.env.LIVE_BACKEND_BASE_URL = "https://api.example.test/";
+  process.env.BACKEND_BASE_URL = "http://localhost:3004";
   sequelize.transaction = async (work) => (typeof work === "function" ? work({ fake: true }) : { commit: async () => {}, rollback: async () => {} });
   sequelize.query = async (sql, options = {}) => {
     const text = String(sql).replace(/\s+/g, " ").trim();
@@ -61,8 +64,10 @@ afterEach(() => {
   laravel.checkEmailPassword = saved.check;
   if (saved.dir === undefined) delete process.env.APP_MEDIA_DIR;
   else process.env.APP_MEDIA_DIR = saved.dir;
-  if (saved.base === undefined) delete process.env.BACKEND_BASE_URL;
-  else process.env.BACKEND_BASE_URL = saved.base;
+  for (const [key, name] of [["base", "LIVE_BACKEND_BASE_URL"], ["own", "BACKEND_BASE_URL"]]) {
+    if (saved[key] === undefined) delete process.env[name];
+    else process.env[name] = saved[key];
+  }
   fs.rmSync(mediaDir, { recursive: true, force: true });
 });
 

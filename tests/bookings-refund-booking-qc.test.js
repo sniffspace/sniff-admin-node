@@ -49,6 +49,17 @@ beforeEach(() => {
     if (/FROM dtm_transaction t WHERE t\.userid = :hostId ORDER BY t\.id DESC LIMIT 1 FOR UPDATE/.test(s)) return [[{ balance: db.hostBalance }]];
     if (/^INSERT INTO dtm_transaction/.test(s)) return record("host_row"), [(db.nextId += 1), 1];
     if (s.startsWith("SELECT metadata FROM dtm_booking_logs")) return [db.events || []];
+    if (/bd.id, bd.booking_id, bd.dog_name, bd.dog_cost FROM dtm_booking_dog/.test(s)) return [[]];
+    if (s.startsWith("SELECT id, balance FROM dtm_dog_transaction WHERE userid")) return [[{ id: 9, balance: db.guestBalance }]];
+    if (s.startsWith("SELECT id, balance FROM dtm_transaction WHERE userid")) return [[{ id: 10, balance: db.hostBalance }]];
+    if (/FROM dtm_booking b LEFT JOIN dtm_booking_logs l/.test(s)) return [(db.links || []).filter((l) => String(l.code) === String(replacements.code))];
+    if (s.startsWith("SELECT b.id, b.booking_id, b.booking_status, b.total_price")) return [(db.visits || []).filter((v) => String(v.booking_id) === String(replacements.code))];
+    if (s.startsWith("SELECT id, type, amount, description, booking_id, created_date FROM dtm_transaction")) return [(db.hostRows || []).filter((r) => !replacements.keys || replacements.keys.map(String).includes(String(r.booking_id)))];
+    if (s.startsWith("SELECT g.used_balance FROM dtm_gift_card")) return [db.card ? [{ used_balance: db.card.used }] : []];
+    if (s.startsWith("SELECT COALESCE(SUM(-h.used_amount), 0) AS restored FROM dtm_gift_history")) return [[{ restored: db.cardRestored || 0 }]];
+    if (s.startsWith("SELECT g.id, g.used_balance, g.to_user_id")) return [db.card ? [{ id: db.card.id, used_balance: db.card.used, to_user_id: 700 }] : []];
+    if (s.startsWith("UPDATE dtm_gift_card SET used_balance")) return record("card_update"), [[], 1];
+    if (s.startsWith("INSERT INTO dtm_gift_history")) return record("card_history"), [77, 1];
     if (/^INSERT INTO dtm_booking_logs/.test(s)) return record("activity_row"), [[], 1];
     throw new Error(`this action should not run: ${s.slice(0, 140)}`);
   };
@@ -252,4 +263,121 @@ test("a booking whose ceiling is checked is the one the entry is for, not the fi
   assert.equal(r.code, 400);
   assert.equal(r.type, "amount_too_large");
   assert.match(r.message, /booking #500100B cannot be more than what was paid for it, \$10\.00\./);
+});
+
+/* ---------------- a gift card's share goes back onto the CARD (owner, 8 December 2026: "refund booking
+   and creadit the host uske bhi", "meko kahi bhi missmatch nhi chiayye") ---------------- */
+
+/* Staging booking 10's money: $25.00 of $76.00 paid by gift card 8, $51.00 by card. */
+const GIFT = (o = {}) => B({ total_price: "76.00", sub_total: "76.00", sniffspace_fee: "15.00", discount_type: "giftcard", discount_id: 8, discountamout: 25,
+  discount_liability: 0, paid_from_other: "51.00", ...o });
+
+test("gift card: its share goes back onto the card under the card's own lock, the wallet untouched by it", async () => {
+  db.booking = GIFT();
+  db.card = { id: 8, used: "25.00" };
+  const r = await refundBooking.refundBooking(100, BODY({ 100: { guest: GUEST({ amount_cents: 5000 }), gift_card: { amount_cents: 2500 } } }), ACTOR);
+  assert.equal(r.status, "1", r.message);
+  assert.equal(of("guest_row")[0].values.amount, "50.00");
+  assert.equal(of("card_update")[0].values.used, "0.00");
+  assert.equal(of("card_history")[0].values.used, -25);
+  assert.deepEqual(of("get_lock").map((x) => x.values.lockKey), ["booking-family:100", "giftcard:8", "wallet:700"]);
+  assert.equal(r.data.bookings[0].gift_card.amount_cents, 2500);
+});
+
+test("gift card: never more than the card's share less what is already back on it", async () => {
+  db.booking = GIFT();
+  db.card = { id: 8, used: "25.00" };
+  db.cardRestored = 10;
+  const r = await refundBooking.refundBooking(100, BODY({ 100: { gift_card: { amount_cents: 1501 } } }), ACTOR);
+  assert.equal(r.code, 400);
+  assert.equal(r.type, "amount_too_large");
+  assert.match(r.message, /\$15\.00/);
+  assert.equal(of("card_update").length, 0);
+  const ok = await refundBooking.refundBooking(100, BODY({ 100: { gift_card: { amount_cents: 1500 } } }), ACTOR);
+  assert.equal(ok.status, "1", "exactly what is left is allowed");
+});
+
+test("gift card: never more than the card shows as used", async () => {
+  db.booking = GIFT();
+  db.card = { id: 8, used: "4.00" };
+  const r = await refundBooking.refundBooking(100, BODY({ 100: { gift_card: { amount_cents: 500 } } }), ACTOR);
+  assert.equal(r.type, "amount_too_large");
+  assert.match(r.message, /\$4\.00/);
+});
+
+test("gift card: a booking not paid with a gift card has no card to put money back on", async () => {
+  const r = await refundBooking.refundBooking(100, BODY({ 100: { gift_card: { amount_cents: 500 } } }), ACTOR);
+  assert.equal(r.code, 400);
+  assert.equal(r.type, "not_gift_card");
+  assert.equal(db.statements.filter((x) => x.kind !== "get_lock").length, 0);
+});
+
+test("gift card: a card that no longer exists is refused and nothing is written", async () => {
+  db.booking = GIFT();
+  db.card = null;
+  const r = await refundBooking.refundBooking(100, BODY({ 100: { guest: GUEST({ amount_cents: 5000 }), gift_card: { amount_cents: 2500 } } }), ACTOR);
+  assert.equal(r.code, 409);
+  assert.equal(r.type, "gift_card_missing");
+  assert.equal(of("guest_row").length, 0);
+});
+
+test("the refund preview splits a gift card booking: the wallet's part and the card's part, separately", async () => {
+  db.booking = GIFT();
+  db.card = { id: 8, used: "25.00" };
+  const r = await refundBooking.preview(100);
+  const [b] = r.data.bookings;
+  assert.equal(b.guest.amount, 5000, "only the money paid by card goes to the wallet");
+  assert.deepEqual([b.gift_card.id, b.gift_card.share_cents, b.gift_card.amount], [8, 2500, 2500]);
+});
+
+test("the refund preview of a host-carried coupon: what the guest paid less the fee, and no more host money than the host was paid", async () => {
+  db.booking = B({ booking_status: "4", total_price: "63.50", sub_total: "63.50", sniffspace_fee: "6.25", discount_type: "coupon", discount_id: 65,
+    discountamout: 31.25, discount_liability: 2, paid_from_other: "32.25" });
+  db.hostRows = [{ id: 70, type: "c", amount: "25.00", description: "Booking id 500100 Completed", booking_id: "500100" }];
+  const [b] = (await refundBooking.preview(100)).data.bookings;
+  assert.equal(b.guest.amount, 3125);
+  assert.equal(b.host.amount, 2500);
+  assert.equal(b.gift_card, null);
+});
+
+test("the refund preview of a booking the host was never paid for: no host debit is proposed, and it is not 'already recorded'", async () => {
+  db.booking = B({ booking_status: "3" });
+  db.hostRows = [];
+  const [b] = (await refundBooking.preview(100)).data.bookings;
+  assert.equal(b.host.amount, 0);
+  assert.equal(b.host.recorded, false, "the admin may still type a debit (request I)");
+  assert.equal(b.guest.amount, 2250);
+});
+
+/* ---------------- friends' bookings share one code: the completion credit is placed by its amount ---------------- */
+const shareCode = (credits) => {
+  db.booking = B({ booking_id: "500100B" });
+  db.visits = [db.booking, B({ id: 101, booking_id: "500100B", total_price: "14.00", sub_total: "14.00", sniffspace_fee: "3.00" })];
+  db.links = [{ code: "500100B", booking_row: 100, action: null, metadata: null }, { code: "500100B", booking_row: 101, action: null, metadata: null }];
+  db.hostRows = credits.map(([id, amount]) => ({ id, type: "c", amount, description: "Booking id 500100B Completed", booking_id: "500100B" }));
+};
+
+test("the refund preview of a friend's visit under a shared code: the host debit is that visit's own completion credit", async () => {
+  shareCode([[70, "18.00"], [71, "10.00"]]);
+  const [b] = (await refundBooking.preview(100)).data.bookings;
+  assert.equal(b.host.amount, 1800);
+  assert.equal(b.host.unclear, false);
+  assert.deepEqual(b.host.credits.map((c) => c.amount_cents), [1800]);
+});
+
+test("the refund preview of a friend's visit whose completion credit cannot be told apart: no debit is proposed, and the screen is told why", async () => {
+  shareCode([[70, "18.50"], [71, "10.00"]]);
+  const [b] = (await refundBooking.preview(100)).data.bookings;
+  assert.equal(b.host.amount, 0);
+  assert.equal(b.host.unclear, true);
+  assert.match(b.host.note, /cannot be matched to this visit/);
+});
+
+test("the body check: a gift-card-only entry is accepted, an empty entry names all three parts", () => {
+  const { schemas } = require("../src/modules/bookings/bookings.validator");
+  const body = schemas?.refundBookingBody || require("../src/modules/bookings/bookings.validator").refundBookingBody;
+  assert.equal(body.validate({ reason: "Cancelled", entries: { 100: { gift_card: { amount_cents: 2500 } } } }).error, undefined);
+  assert.match(body.validate({ reason: "Cancelled", entries: { 100: {} } }).error.message, /gift card/);
+  assert.match(body.validate({ reason: "Cancelled", entries: {} }).error.message, /gift card/);
+  assert.ok(body.validate({ reason: "Cancelled", entries: { 100: { gift_card: { amount_cents: 0 } } } }).error, "a $0.00 put-back is refused");
 });

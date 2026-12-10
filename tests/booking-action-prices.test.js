@@ -28,9 +28,10 @@ test('refund preview prices each linked visit independently and deducts previous
     return [{ booking_id: 18, dog_name: 'Fern', dog_cost: 5 }, { booking_id: 50017, dog_name: 'Tilly', dog_cost: 20 }];
   });
   t.mock.method(settlement, 'posted', async b => ({ netCredited: b.id === 17 ? 700 : 0, credits: [], hostDebits: new Set() }));
-  t.mock.method(sequelize, 'query', async sql => {
+  t.mock.method(sequelize, 'query', async (sql, options = {}) => {
     if (/SELECT id, balance/.test(sql)) return [[{ id: 9, balance: '10.00' }]];
-    if (/SELECT id, type, amount, description/.test(sql)) return [[]];
+    /* The parent's host was paid its $16.00 share by the completion cron; a host debit can only take back what was paid. */
+    if (/SELECT id, type, amount, description/.test(sql)) return [(options.replacements?.keys || []).includes('50017') ? [{ id: 3, type: 'c', amount: '16.00', description: 'Booking id 50017 Completed', booking_id: '50017' }] : []];
     throw new Error('Unexpected refund preview query');
   });
   const result = await refund.preview(main.id);

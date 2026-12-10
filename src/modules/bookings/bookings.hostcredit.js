@@ -98,12 +98,21 @@ const preview = async (bookingId) => {
     return { rowId: last ? Number(last.id) : 0, balanceCents: cents(last && last.balance) };
   })();
 
-  const proposed = settlement.amounts(booking).hostCredit;
+  /* The host's share of the booking (the completion cron's calculateHostTransaction: total less the
+     $1 guest fee, the commission and any dog fee, less a coupon the host carries), less what the
+     host still holds from this visit - so a host already paid is never proposed the same money
+     twice (owner, 8 December 2026). The admin may still type any amount up to the ceiling. */
+  const [prior, rows] = await Promise.all([settlement.posted(booking), settlement.hostRows(booking)]);
+  const share = settlement.amounts(booking).hostCredit;
+  const held = Math.max(0, settlement.hostReceived(rows) - settlement.hostDebited(rows, prior));
+  /* A shared friend code whose completion credit cannot be placed on this visit: the host may
+     already hold the share, so nothing is proposed and the screen says why. */
+  const unclear = rows.some(row => row.completion_unclear);
+  const proposed = unclear ? 0 : Math.max(0, share - held);
   return ok("This is what crediting the host would do.", "host_credit_preview", {
     booking: { id: Number(booking.id), code, space_id: Number(booking.space_id), space_name: booking.space_name, status: String(booking.booking_status) },
     host: { id: hostId, balance_cents: balanceCents, last_row_id: rowId },
-    /* The app's own share - total less the $1 guest fee, the commission and any dog fee - and the ceiling. */
-    amount: { proposed_cents: proposed, max_cents: Math.max(cents(booking.total_price), 0), paid_cents: Math.max(cents(booking.total_price), 0) },
+    amount: { proposed_cents: proposed, share_cents: share, held_cents: held, held_unclear: unclear, max_cents: Math.max(cents(booking.total_price), 0), paid_cents: Math.max(cents(booking.total_price), 0) },
     descriptions: DESCRIPTIONS.map((d) => ({ key: d.key, seen: d.seen, text: d.text(code) })),
     already_credited: existing
       ? { row_id: Number(existing.id), amount_cents: cents(existing.amount), description: existing.description, created_date: existing.created_date }

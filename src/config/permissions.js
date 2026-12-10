@@ -99,6 +99,15 @@ const ACTIONS = Object.freeze({
   /* Media = myAdmin's newsroom module (owner, 30 Nov 2026). */
   "media.view": [["mod_newsroom", "newsroom_list"]],
   "media.edit": [["mod_newsroom", "newsroom_edit"], ["mod_newsroom", "change_status"], ["mod_newsroom", "delete_newsroom"]],
+  /* Page manager (owner, 8 Dec 2026): the app's content pages. myAdmin has no such module, so only
+     full-access roles hold these until a role is given them here. */
+  "pages.view": [],
+  "pages.edit": [],
+  /* Page builder (owner, 9 Dec 2026; decision D8: administrators only, at first). myAdmin has no such
+     module, so only full-access roles hold these. Reading, changing a draft and publishing are separate. */
+  "builder.view": [],
+  "builder.edit": [],
+  "builder.publish": [],
 
   "alerts.view": [["mod_spacealert", "admin_alert_list"]],
   "alerts.edit": [],

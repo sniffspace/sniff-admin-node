@@ -2,9 +2,11 @@
 // host, the admin list) and - when a friend's booking is cancelled on its own -
 // the app's note to the friend who invited them. The bodies are the app's,
 // rendered by its copied renderers (app/mailtemplates, pinned to sniff-node by
-// test), with two differences the owner chose on 2026-10-24:
-//   - the guest never reads "We've issued a credit of $X to your Sniffspace
-//     account": the refund is sent by hand, so the credit card is left out;
+// test), with these differences:
+//   - the guest's "Credit details" card shows only what this cancellation really
+//     credited (wallet + gift card, owner 8 Dec 2026: no mismatch); when part was
+//     credited before, the card would not add up, so a plain sentence with the
+//     exact amounts is used instead; with nothing credited there is no card;
 //   - the admin's own message is added above the support line.
 // Every send asks the kill-switch first and a send that fails never fails the
 // cancellation (it has already happened). Push is not sent: the admin has no
@@ -17,6 +19,7 @@ const { identity } = require("../../services/identity.service");
 const { renderBookingEmail } = require("./app/mailtemplates/emailChange/bookingEmail");
 const { invitationCancelledTemplate } = require("./app/mailtemplates/booking/invitation-cancelled");
 const { escapeHtml } = require("./app/mailtemplates/shared/emailLayout");
+const { formatDiscountBreakdownLabel } = require("./app/mailtemplates/booking/priceLabelHelpers");
 const { getSiteUrl, getLogoUrl, getSupportUrl } = require("./app/mailtemplates/shared/emailTheme");
 const rules = require("./app/cancelRules");
 
@@ -46,6 +49,41 @@ const withMessage = (html, text) => {
 };
 
 const money = (value) => Number(value || 0).toFixed(2);
+const dollars = (c) => `$${(c / 100).toFixed(2)}`;
+
+/**
+ * The discount lines of the guest's credit card, as the app builds them (bookingMail.service
+ * getDiscountEmailInfo + priceLabelHelpers): a coupon is a minus row so cost - fee - coupon =
+ * credit; a gift card gets the app's "goes back onto the gift card" note. None without a discount.
+ *
+ * @param {object} b - The booking row.
+ * @returns {{discountLabel: string, discountAmount: string, discountType: string}}
+ */
+const discountMeta = (b) => {
+  const amount = Number(b.discountamout || 0);
+  if (!Number(b.discount_id || 0) || !(amount > 0)) return { discountLabel: "", discountAmount: "", discountType: "" };
+  const raw = String(b.discount ?? "").trim();
+  const liveLabel = String(b.coupen_type ?? "").trim() !== "1" ? `${raw}% discount` : `$${raw} flat discount`;
+  return {
+    discountLabel: formatDiscountBreakdownLabel({ title: String(b.discount_title || "").trim(), type: String(b.discount_type || "").trim(), discountLabel: liveLabel }),
+    discountAmount: `$${amount.toFixed(2)}`,
+    discountType: String(b.discount_type || "").trim(),
+  };
+};
+
+/**
+ * The plain sentence for a credit that is not the whole refund (part was credited earlier).
+ *
+ * @param {number} walletCents - Credited to the wallet now.
+ * @param {number} giftCents - Put back onto the gift card now.
+ * @returns {string} Empty when nothing was credited now.
+ */
+const creditSentence = (walletCents, giftCents) => {
+  const wallet = walletCents > 0 ? `added ${dollars(walletCents)} to your Sniffspace wallet` : "";
+  const card = giftCents > 0 ? `put ${dollars(giftCents)} back onto your gift card` : "";
+  const done = [wallet, card].filter(Boolean).join(" and ");
+  return done ? `For this cancelled booking we have ${done}.` : "";
+};
 
 /* The admin copy goes to the site's enquiry list (dtm_configuration enquiry_emails), as in the app. */
 const adminList = async () => {
@@ -78,8 +116,9 @@ const EVERYONE = Object.freeze(["guest", "host", "admin list", "inviter"]);
 /**
  * The messages for one admin cancellation (every booking it cancelled).
  * @param {{targets: object[], side: "guest"|"host", message: string, admin: {name: string}, recipients?: string[]}} input
- *   targets: the cancelled bookings, the one the admin opened first; each may carry `credit_cents`,
- *   what was really credited to that guest's SniffBank, which the guest's email then states.
+ *   targets: the cancelled bookings, the one the admin opened first; each may carry `credit_cents`
+ *   (credited to the wallet now), `gift_card_cents` (put back onto the card now) and
+ *   `full_credit_cents` (the booking's whole refund), which the guest's email then states.
  *   recipients: who is written to - any of "guest", "host", "admin list", "inviter" (all by default).
  * @returns {Promise<object[]>} one outcome per booking and recipient
  */
@@ -108,9 +147,14 @@ const sendCancellationEmails = async ({ targets, side, message, admin, recipient
     const guestEmail = (real(b.user_id) && real(b.user_id).email) || "";
     const hostEmail = (real(b.space_owner_id) && real(b.space_owner_id).email) || "";
 
-    /* The credit card appears only when a credit really went onto the guest's SniffBank - the
-       sentence "We've issued a credit" must never be read by a guest who received none. */
-    const credit = Math.max(0, Number(t.credit_cents || 0)) / 100;
+    /* The credit card appears only when this cancellation really gave the whole refund back (wallet
+       + card): then cost - fee - coupon = credit, line by line. A part credit gets a plain sentence;
+       a guest who received nothing never reads about a credit. */
+    const walletCents = Math.max(0, Number(t.credit_cents || 0));
+    const giftCents = Math.max(0, Number(t.gift_card_cents || 0));
+    const whole = walletCents + giftCents > 0 && walletCents + giftCents === Number(t.full_credit_cents || 0);
+    const credit = whole ? (walletCents + giftCents) / 100 : 0;
+    const guestNote = whole ? "" : creditSentence(walletCents, giftCents);
     const guestHtml = renderBookingEmail({
       templatePath: GUEST_TEMPLATE,
       replacements: {
@@ -127,7 +171,7 @@ const sendCancellationEmails = async ({ targets, side, message, admin, recipient
       },
       siteUrl: homeUrl,
       logoBaseUrl: logoUrl,
-      meta: { refundAmount: credit },
+      meta: { refundAmount: credit, ...(whole ? discountMeta(b) : {}) },
     });
     const hostHtml = renderBookingEmail({
       templatePath: HOST_TEMPLATE,
@@ -157,7 +201,7 @@ const sendCancellationEmails = async ({ targets, side, message, admin, recipient
       logoBaseUrl: logoUrl,
     });
 
-    const guestMail = withMessage(guestHtml, message);
+    const guestMail = withMessage(guestHtml, [guestNote, String(message || "").trim()].filter(Boolean).join("\n\n"));
     const hostMail = withMessage(hostHtml, message);
     if (wants("guest")) outcomes.push({ booking_id: b.booking_id, ...(await send("guest", guestEmail, `Cancel Booking #${b.booking_id}`, guestMail.html)), message_placed: guestMail.placed });
     if (wants("host")) outcomes.push({ booking_id: b.booking_id, ...(await send("host", hostEmail, `Cancel Booking #${b.booking_id}`, hostMail.html)), message_placed: hostMail.placed });

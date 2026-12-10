@@ -10,9 +10,14 @@ const log = require("../src/helpers/log.helper");
 const both = "host_debit_guest_credit";
 const actor = { id: 1, user: { id: 1, firstname: "Test" } };
 
+/* A completed visit whose host was paid its $16.00 share ($21.00 less the $1 fee and the $4.00
+   commission) by the completion cron - the only host money a cancellation may take back (owner,
+   8 December 2026). */
+const COMPLETION = { id: 4, type: "c", amount: "16.00", description: "Booking id 50017 Completed", booking_id: "50017" };
+
 function scenario(t, amounts = {}) {
-  const booking = { id: 17, booking_id: "50017", booking_status: "1", user_id: 2, space_owner_id: 5, sub_total: "21.00", service_fee: "1.00", total_price: "21.00", ...amounts };
-  const state = { guest: [], host: [], events: [], writes: [], failHost: false };
+  const booking = { id: 17, booking_id: "50017", booking_status: "4", user_id: 2, space_owner_id: 5, sub_total: "21.00", service_fee: "1.00", total_price: "21.00", sniffspace_fee: "4.00", payment_method: "1", ...amounts };
+  const state = { guest: [], host: [COMPLETION], events: [], writes: [], failHost: false };
   t.mock.method(cancellation, "loadBooking", async () => booking);
   t.mock.method(cancellation, "childrenOf", async () => []);
   t.mock.method(locks, "withNamedLocks", async (_keys, _busy, work) => work({}));
@@ -32,6 +37,7 @@ function scenario(t, amounts = {}) {
     if (sql.startsWith("SELECT t.balance FROM dtm_dog_transaction")) return [[{ balance: "3.50" }]];
     if (sql.startsWith("SELECT t.balance FROM dtm_transaction")) return [[{ balance: "50.00" }]];
     if (sql.startsWith("INSERT INTO dtm_transaction") && state.failHost) throw new Error("Host write failed");
+    if (sql.includes("FROM dtm_booking_log l WHERE l.book_id")) return [[]];
     assert.ok(transaction, "every write must use the same transaction");
     transaction.push({ sql, values: replacements });
     if (sql.startsWith("UPDATE dtm_booking SET")) return [[], 1];
@@ -48,7 +54,7 @@ for (const mode of [both, "guest_credit", "none"]) {
   test("confirmation applies the reviewed settlement to the correct balances: " + mode, async t => {
     const { state, preview, post } = scenario(t);
     state.guest = [{ id: 5, type: "c", amount: "2.00" }];
-    state.host = [{ id: 8, type: "d", amount: "1.00", description: "Refund for booking ID 50017" }];
+    state.host = [COMPLETION, { id: 8, type: "d", amount: "1.00", description: "Refund for booking ID 50017" }];
     const { data } = await preview();
     assert.equal(data.bookings[0].wallet_credit_cents, 1800);
     assert.equal(data.bookings[0].host_debit_cents, 1500);
@@ -103,12 +109,18 @@ test("shared friend code: checkout deposits never count as refunds and a sibling
   state.links = [{ booking_row: 95 }, { booking_row: 99, action: "REFUND_RECORDED", metadata: { host: { row_id: 29, type: "d" } } }];
   const [row] = (await preview()).data.bookings;
   assert.equal(row.wallet_credit_cents, 1125);
-  assert.equal(row.host_debit_cents, 900);
+  /* The sibling's $9.00 debit is not this visit's, and this visit's host holds nothing from it, so
+     nothing is taken back (the old rule took 80% of $11.25 from money the host never had). */
+  assert.equal(row.host_debit_cents, 0);
+  assert.match(row.host_debit_note, /has not been paid/);
+  state.host.push({ id: 30, booking_id: "50095", type: "c", amount: "7.25", description: "Booking id 50093B Completed" });
+  assert.equal((await preview()).data.bookings[0].host_debit_cents, 725, "once this visit's own credit is on its own key, that is what comes back");
 });
 
 test("a host correction replaces the refunded amount and keeps both earlier ledger entries", async t => {
   const { state, preview } = scenario(t);
   state.host = [
+    COMPLETION,
     { id: 33, type: "d", amount: "9.00", description: "Correction of transaction #31. Revised amount" },
     { id: 32, type: "c", amount: "16.00", description: "Reversal of transaction #31. Revised amount" },
     { id: 31, type: "d", amount: "16.00", description: "Sniffspace - Debit for Booking id # cancellation" },

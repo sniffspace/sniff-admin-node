@@ -32,7 +32,7 @@ const read = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 test("the copied app code is the app's, character for character (re-run scripts/copy-app-cancel-rules.js, never edit)", (t) => {
   if (!fs.existsSync(APP)) return t.skip(NOT_FOUND);
   assert.equal(read(path.join(OURS, "cancelRules.js")), copier.build(read(copier.SOURCE)), "cancelRules.js differs from sniff-node - run node scripts/copy-app-cancel-rules.js");
-  for (const f of ["emailChange/bookingEmail.js", "booking/guestRatingChip.js", "shared/emailLayout.js", "shared/emailTheme.js", "booking/invitation-cancelled.js"]) {
+  for (const f of ["emailChange/bookingEmail.js", "booking/guestRatingChip.js", "shared/emailLayout.js", "shared/emailTheme.js", "booking/invitation-cancelled.js", "booking/priceLabelHelpers.js"]) {
     assert.equal(read(path.join(OURS, "mailtemplates", f)), read(path.join(APP, "mailtemplates", f)), `${f} differs from sniff-node - copy it again`);
   }
 });

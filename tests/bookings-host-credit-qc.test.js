@@ -45,6 +45,11 @@ beforeEach(() => {
     if (/FROM dtm_transaction t WHERE t\.userid = :hostId ORDER BY t\.id DESC LIMIT 1/.test(s)) return [[{ id: db.lastRowId, balance: db.hostBalance }]];
     if (/^INSERT INTO dtm_transaction/.test(s)) return record("host_row"), [(db.nextId += 1), 1];
     if (/^INSERT INTO dtm_booking_logs/.test(s)) return record("activity_row"), [[], 1];
+    if (/FROM dtm_booking b LEFT JOIN dtm_booking_logs l/.test(s)) return [(db.links || []).filter((l) => String(l.code) === String(replacements.code))];
+    if (s.startsWith("SELECT b.id, b.booking_id, b.booking_status, b.total_price")) return [(db.visits || []).filter((v) => String(v.booking_id) === String(replacements.code))];
+    if (s.startsWith("SELECT id, type, amount, description, booking_id, created_date FROM dtm_transaction")) return [(db.hostRows || []).filter((r) => !replacements.keys || replacements.keys.map(String).includes(String(r.booking_id)))];
+    if (s.startsWith("SELECT t.id, t.type, t.amount, t.description FROM dtm_dog_transaction")) return [[]];
+    if (s.startsWith("SELECT metadata FROM dtm_booking_logs")) return [[]];
     throw new Error(`unexpected SQL in this test: ${s.slice(0, 140)}`);
   };
 });
@@ -62,7 +67,9 @@ const hostRow = () => of("host_row")[0].values;
 test("the preview proposes the app's own host share and offers live's two wordings with the number filled in", async () => {
   const r = await hostCredit.preview(46486);
   assert.equal(r.status, "1");
-  assert.equal(r.data.amount.proposed_cents, 1840, "80% of the booking total of $23.00");
+  assert.equal(r.data.amount.proposed_cents, 1800, "request J: $23.00 less the $1 fee and the $4.00 commission - not 80% of $23.00 ($18.40)");
+  assert.equal(r.data.amount.share_cents, 1800);
+  assert.equal(r.data.amount.held_cents, 0);
   assert.equal(r.data.amount.max_cents, 2300, "the booking's total is the ceiling");
   assert.equal(r.data.host.id, 6953);
   assert.equal(r.data.host.balance_cents, 544800);
@@ -237,4 +244,62 @@ test("when the lock cannot be had, the answer is busy and nothing is written", a
   assert.equal(r.code, 409);
   assert.equal(r.type, "busy");
   assert.equal(of("host_row").length, 0);
+});
+
+/* ---------------- the proposal is the host's share less what the host already holds for the visit
+   (owner, 8 December 2026: "refund booking and creadit the host uske bhi", no double anything) ---------------- */
+
+test("a completed visit whose host was already paid its share: nothing more is proposed, and the screen is told why", async () => {
+  db.hostRows = [{ id: 44000, type: "c", amount: "18.00", description: "Booking id 50046486 Completed", booking_id: "50046486" }];
+  const r = await hostCredit.preview(46486);
+  assert.equal(r.data.amount.share_cents, 1800);
+  assert.equal(r.data.amount.held_cents, 1800);
+  assert.equal(r.data.amount.proposed_cents, 0);
+});
+
+test("a visit whose completion credit was taken back by a refund: the share is proposed again", async () => {
+  db.hostRows = [
+    { id: 44000, type: "c", amount: "18.00", description: "Booking id 50046486 Completed", booking_id: "50046486" },
+    { id: 44001, type: "d", amount: "18.00", description: "Refund for booking ID 50046486", booking_id: "50046486" },
+  ];
+  const r = await hostCredit.preview(46486);
+  assert.equal(r.data.amount.held_cents, 0);
+  assert.equal(r.data.amount.proposed_cents, 1800);
+});
+
+test("a coupon the host carries comes off the proposal, as it came off the host's completion credit", async () => {
+  db.booking = B({ total_price: "63.50", sub_total: "63.50", sniffspace_fee: "6.25", discount_type: "coupon", discount_id: 65, discountamout: 31.25, discount_liability: "2" });
+  const r = await hostCredit.preview(46486);
+  assert.equal(r.data.amount.proposed_cents, 2500);
+});
+
+test("the admin may still type another amount: the proposal is a starting point, the total is the ceiling", async () => {
+  db.hostRows = [{ id: 44000, type: "c", amount: "18.00", description: "Booking id 50046486 Completed", booking_id: "50046486" }];
+  const r = await hostCredit.credit(46486, BODY({ amount_cents: 500 }), ACTOR);
+  assert.equal(r.status, "1");
+  assert.equal(hostRow().amount, "5.00");
+});
+
+/* ---------------- friends' bookings share one code: the completion credit is placed by its amount ---------------- */
+const shareCode = (credits) => {
+  db.booking = B({ booking_id: "50046486B" });
+  db.visits = [db.booking, B({ id: 46487, booking_id: "50046486B", total_price: "14.00", sub_total: "14.00", sniffspace_fee: "4.00" })];
+  db.links = [{ code: "50046486B", booking_row: 46486, action: null, metadata: null }, { code: "50046486B", booking_row: 46487, action: null, metadata: null }];
+  db.hostRows = credits.map(([id, amount]) => ({ id, type: "c", amount, description: "Booking id 50046486B Completed", booking_id: "50046486B" }));
+};
+
+test("a friend's visit whose host was already paid its share under the shared code: nothing more is proposed", async () => {
+  shareCode([[44000, "18.00"], [44001, "9.00"]]);
+  const r = await hostCredit.preview(46486);
+  assert.equal(r.data.amount.share_cents, 1800);
+  assert.equal(r.data.amount.held_cents, 1800, "the $18.00 credit is this visit's; the $9.00 one is the other friend's");
+  assert.equal(r.data.amount.proposed_cents, 0);
+  assert.equal(r.data.amount.held_unclear, false);
+});
+
+test("a friend's visit whose completion credit cannot be told apart: no credit is proposed, and the screen is told why", async () => {
+  shareCode([[44000, "18.50"], [44001, "9.00"]]);
+  const r = await hostCredit.preview(46486);
+  assert.equal(r.data.amount.held_unclear, true);
+  assert.equal(r.data.amount.proposed_cents, 0, "never the whole share again when the host may already hold it");
 });

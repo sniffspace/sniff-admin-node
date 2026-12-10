@@ -17,6 +17,7 @@ const ineligible = () => fail(409, "not_refundable", "This booking has no comple
 const cents = (v) => (v === null || v === undefined || v === "" ? 0 : Math.round(Number(v) * 100));
 const dollars = (c) => (c / 100).toFixed(2);
 const moved = (side) => (side ? `${side.type === "c" ? "+" : "-"}$${dollars(side.amount_cents)}` : null);
+const cardMoved = (card) => (card ? `, gift card +$${dollars(card.amount_cents)}` : "");
 
 /** The guest's newest wallet balance, locked for this transaction. */
 const guestBalance = async (userId, transaction) => {
@@ -31,7 +32,8 @@ const guestBalance = async (userId, transaction) => {
  * Appends the guest and host movements for the selected bookings.
  * @param {number} id
  * @param {{reason: string, entries: object}} body entries are keyed by booking row id, each
- *   { guest?: {amount_cents, direction, description}, host?: {amount_cents, direction, description} }
+ *   { guest?: {amount_cents, direction, description}, host?: {amount_cents, direction, description},
+ *     gift_card?: {amount_cents} } - gift_card puts the card's share back onto the card itself.
  */
 const abort = response => { throw Object.assign(new Error("Refund refused"), { response }); };
 const refundBooking = async (id, body, actor) => {
@@ -54,6 +56,11 @@ const refundBooking = async (id, body, actor) => {
     const e = body.entries[String(b.id)];
     if (e.guest && e.guest.amount_cents > 0) walletKeys.add(`wallet:${Number(b.user_id)}`);
     if (e.host && e.host.amount_cents > 0) walletKeys.add(`wallet:host:${Number(b.space_owner_id)}`);
+    if (e.gift_card) {
+      const giftCardId = settlement.amounts(b).giftCardId;
+      if (!giftCardId) return fail(400, "not_gift_card", `Booking #${String(b.booking_id || b.id)} was not paid with a gift card, so there is no card to put money back onto.`, { booking_id: Number(b.id), field: `entries.${b.id}.gift_card.amount_cents` });
+      walletKeys.add(`giftcard:${giftCardId}`);
+    }
   }
   const keys = [`booking-family:${rootId}`, ...[...walletKeys].sort()];
 
@@ -115,7 +122,23 @@ const refundBooking = async (id, body, actor) => {
         if (e.guest?.direction === "d" && prior.credits.length) {
           abort(fail(409, "select_credit", "Select the original credit to record a linked debit."));
         }
-        const out = { id: Number(b.id), code, guest: null, host: null };
+        const out = { id: Number(b.id), code, guest: null, host: null, gift_card: null };
+
+        /* The card's share first, as the app does (BUG-932): never more than its share less what is
+           already back on it, never more than the card shows as used. */
+        if (e.gift_card) {
+          const rule = settlement.amounts(b);
+          const card = await settlement.giftCardState(b, transaction);
+          if (!rule.giftCardId) abort(fail(400, "not_gift_card", `Booking #${code} was not paid with a gift card, so there is no card to put money back onto.`, { booking_id: Number(b.id), field: `entries.${b.id}.gift_card.amount_cents` }));
+          if (!card) abort(fail(409, "gift_card_missing", `The gift card booking #${code} used no longer exists, so its share cannot be put back. Nothing was changed.`, { booking_id: Number(b.id) }));
+          const most = Math.min(Math.max(0, rule.giftCard - card.restored), card.used);
+          if (e.gift_card.amount_cents > most) {
+            abort(fail(400, "amount_too_large", `Only $${dollars(most)} can go back onto the gift card for booking #${code}.`, { booking_id: Number(b.id), side: "gift_card", max_cents: most, field: `entries.${b.id}.gift_card.amount_cents` }));
+          }
+          const restored = await cancellation.restoreGiftCard({ booking: b, amountCents: e.gift_card.amount_cents, transaction });
+          if (restored !== e.gift_card.amount_cents) throw new Error("The gift card share could not be put back.");
+          out.gift_card = { id: rule.giftCardId, amount_cents: restored, used_before_cents: card.used, used_cents: card.used - restored };
+        }
 
         if (e.guest && e.guest.amount_cents > 0) {
           const before = await guestBalance(b.user_id, transaction);
@@ -148,19 +171,19 @@ const refundBooking = async (id, body, actor) => {
         await cancellation.writeBookingActivity({
           booking: b,
           action: "REFUND_RECORDED",
-          summary: `${adminName} recorded a booking adjustment: guest ${moved(out.guest) || "untouched"}, host ${moved(out.host) || "untouched"}.`,
+          summary: `${adminName} recorded a booking adjustment: guest ${moved(out.guest) || "untouched"}, host ${moved(out.host) || "untouched"}${cardMoved(out.gift_card)}.`,
           changes: null,
-          metadata: { by: "admin", admin_id: actor.id, admin_name: adminName, reason: body.reason, guest: out.guest, host: out.host },
+          metadata: { by: "admin", admin_id: actor.id, admin_name: adminName, reason: body.reason, guest: out.guest, host: out.host, gift_card: out.gift_card },
           transaction,
         });
         written.push(out);
       }
       return ok(written.length === 1 ? "The refund is recorded." : `The refund is recorded for ${written.length} bookings.`, "refund_recorded", { bookings: written });
     }),
-  ).catch(error => { if (error.response) return error.response; throw error; });
+  ).catch(error => { if (error.response) return error.response; if (error.answer) return error.answer; throw error; });
 
   if (result.status === "1") {
-    const parts = result.data.bookings.map((b) => `#${b.code} (guest ${moved(b.guest) || "untouched"}, host ${moved(b.host) || "untouched"})`);
+    const parts = result.data.bookings.map((b) => `#${b.code} (guest ${moved(b.guest) || "untouched"}, host ${moved(b.host) || "untouched"}${cardMoved(b.gift_card)})`);
     await log.writeActivity({
       user: actor.user,
       logType: "Booking Refund Recorded",
@@ -191,20 +214,34 @@ async function preview(id) {
     return grouped;
   });
   const bookings = await Promise.all(eligible.map(async b => {
-    const [prior, [[guest]], [[host]], hostCredits, groupedDogs] = await Promise.all([
+    const rules = settlement.amounts(b);
+    const [prior, [[guest]], [[host]], hostCredits, groupedDogs, card] = await Promise.all([
       settlement.posted(b),
       sequelize.query("SELECT id, balance FROM dtm_dog_transaction WHERE userid = :id ORDER BY id DESC LIMIT 1", { replacements: { id: b.user_id } }),
       sequelize.query("SELECT id, balance FROM dtm_transaction WHERE userid = :id ORDER BY id DESC LIMIT 1", { replacements: { id: b.space_owner_id } }),
       settlement.hostRows(b),
       priceDogs,
+      rules.giftCard > 0 ? settlement.giftCardState(b) : null,
     ]);
     const priorHostDebit = settlement.hostDebited(hostCredits, prior);
-    const rules = settlement.amounts(b);
+    /* The same figures the cancellation's automatic settlement uses (owner, 8 December 2026: no
+       mismatch): the wallet's part of what the guest paid less the $1 fee, and no more host money
+       than the host's share and than the host was really paid for this visit. */
+    const guestDue = Math.max(0, rules.wallet - prior.netCredited);
+    const held = settlement.hostReceived(hostCredits);
+    /* A shared friend code whose completion credit cannot be placed on this visit: no debit is
+       proposed (the admin may still type one) and the screen says why. */
+    const unclear = hostCredits.some(row => row.completion_unclear);
+    const hostDue = unclear ? 0 : settlement.hostDue({ share: rules.hostShare, held, debited: priorHostDebit });
+    const giftLeft = card ? Math.max(0, rules.giftCard - card.restored) : 0;
     const code = String(b.booking_id || b.id);
     const dogs = bookingKeys.get(b.id).flatMap(key => groupedDogs.get(key) || []).sort((a, b) => a.id - b.id);
     return { id: Number(b.id), code, price_summary: priceSummary(b, dogs), fee_cents: cents(b.service_fee), total_cents: cents(b.total_price),
-      guest: { account_id: Number(b.user_id), last_row_id: Number(guest?.id || 0), posted_cents: prior.netCredited, credits: prior.credits.map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(guest?.balance), amount: Math.max(0, rules.guest - prior.netCredited), recorded: prior.netCredited >= rules.guest, description: "Refund for Space Booking ID " + code },
-      host: { account_id: Number(b.space_owner_id), last_row_id: Number(host?.id || 0), posted_cents: priorHostDebit, credits: hostCredits.filter(row => row.type === "c" && !row.ownership_unconfirmed).map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(host?.balance), amount: Math.max(0, rules.hostDebit - priorHostDebit), recorded: priorHostDebit >= rules.hostDebit, description: "Refund for booking ID " + code } };
+      guest: { account_id: Number(b.user_id), last_row_id: Number(guest?.id || 0), posted_cents: prior.netCredited, credits: prior.credits.map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(guest?.balance), amount: guestDue, recorded: guestDue === 0 && prior.netCredited > 0, description: "Refund for Space Booking ID " + code },
+      host: { account_id: Number(b.space_owner_id), last_row_id: Number(host?.id || 0), posted_cents: priorHostDebit, credits: hostCredits.filter(row => row.type === "c" && !row.ownership_unconfirmed).map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(host?.balance), amount: hostDue, recorded: !unclear && hostDue === 0 && priorHostDebit > 0, share_cents: rules.hostShare, held_cents: held, unclear, note: unclear ? settlement.COMPLETION_UNCLEAR : null, description: "Refund for booking ID " + code },
+      /* The card's part of the refund, which goes back onto the card and never into the wallet; null when no gift card paid. */
+      gift_card: rules.giftCard > 0 ? { id: rules.giftCardId, share_cents: rules.giftCard, restored_cents: card ? card.restored : 0, used_cents: card ? card.used : 0,
+        amount: card ? Math.min(giftLeft, card.used) : 0, missing: !card } : null };
   }));
   return ok("Booking refund", "booking_refund_preview", { bookings });
 }

@@ -5,9 +5,15 @@ const { amounts } = require("../src/modules/bookings/bookings.settlement");
 const { adjust } = require("../src/modules/bookings/bookings.reversecredit");
 const cancellation = require("../src/modules/bookings/bookings.cancel");
 
-test("the manual procedure uses the post-fee base for the guest and host debit, and the booking total for standalone host credit", () => {
-  assert.deepEqual(amounts({ sub_total: "21.00", total_price: "21.00", service_fee: "1.00" }), { guest: 2000, hostDebit: 1600, hostCredit: 1680 });
-  assert.deepEqual(amounts({ sub_total: "2.34", total_price: "2.34", service_fee: "1.00" }), { guest: 134, hostDebit: 107, hostCredit: 187 });
+/* Owner, 8 December 2026 ("meko kahi bhi missmatch nhi chiayye"): the guest's figure is what was
+   paid less the $1 fee, and BOTH host figures are the host's own share - total less the fee and
+   the commission (the completion cron's calculateHostTransaction). The old 80%-of-total host credit
+   proposed $1.87 on a $2.34 booking whose host share is $1.07, and $18.40 for request J's $18.00. */
+test("the guest gets the price less the $1 fee, and the host's debit and credit are both the host's own share", () => {
+  assert.deepEqual(amounts({ sub_total: "21.00", total_price: "21.00", service_fee: "1.00", sniffspace_fee: "4.00", payment_method: "1" }),
+    { guest: 2000, wallet: 2000, giftCard: 0, giftCardId: 0, hostShare: 1600, hostDebit: 1600, hostCredit: 1600 });
+  assert.deepEqual(amounts({ sub_total: "2.34", total_price: "2.34", service_fee: "1.00", sniffspace_fee: "0.27", payment_method: "1" }),
+    { guest: 134, wallet: 134, giftCard: 0, giftCardId: 0, hostShare: 107, hostDebit: 107, hostCredit: 107 });
 });
 
 for (const side of ["guest", "host"]) {

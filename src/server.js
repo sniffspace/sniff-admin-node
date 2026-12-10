@@ -3,7 +3,7 @@
 // cleanly on SIGTERM/SIGINT so a deploy never cuts a request in half.
 require("dotenv").config({ path: require("./config/paths").ENV_FILE });
 
-const { assertNodeEnv, assertRequiredKeys, positiveInt } = require("./config/env");
+const { assertNodeEnv, assertRequiredKeys, positiveInt, adminPort } = require("./config/env");
 
 async function start() {
   const nodeEnv = assertNodeEnv();
@@ -15,7 +15,7 @@ async function start() {
 
   await database.connectDB();
 
-  const port = positiveInt(process.env.PORT, 3004);
+  const port = adminPort();
   const server = http.createServer(app);
   // Slow-client bounds, like sniff-node: a stalled upload cannot hold a worker forever.
   server.requestTimeout = positiveInt(process.env.SERVER_REQUEST_TIMEOUT_MS, 60 * 1000);

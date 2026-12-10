@@ -50,7 +50,8 @@ router.get("/:id/history", requirePermission("bookings.view"), validate(v.idPara
 router.get("/:id/cancellation", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancellationQuery, "query"), controller.cancellationPreview);
 router.post("/:id/cancel", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancelBody, "body"), controller.cancel);
 
-/* Cancellation and any remaining guest wallet credit are committed together. */
+/* Cancellation and the chosen settlement (the guest wallet, a gift card's share back onto the card, the host
+   debit) are committed together; the guest and the host are then emailed, behind the send guard. */
 router.get("/:id/cancel-booking", requirePermission("bookings.cancel"), validate(v.idParam, "params"), controller.cancelBookingPreview);
 router.post("/:id/cancel-booking", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancelOnlyBody, "body"), controller.cancelBookingOnly);
 

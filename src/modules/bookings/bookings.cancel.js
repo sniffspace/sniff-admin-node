@@ -585,6 +585,8 @@ module.exports = {
   writeBookingActivity,
   paidSummary,
   writeHostEntry,
+  /* The gift card put-back (the app's giftCardRefund.service shape), shared with the automatic settlement. */
+  restoreGiftCard,
   COLUMNS,
   BUSY,
 };
