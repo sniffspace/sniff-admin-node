@@ -5,6 +5,17 @@
 /* The words an admin may change, by key, with the label the editor shows. */
 const TEXT_LABELS = Object.freeze({
   title: "Title",
+  search_title: "Banner heading (computers)",
+  mobile_search_title: "Banner heading (phones)",
+  search_subtitle: "Banner description",
+  background_image_alt: "Banner picture description",
+  desktop_placeholder: "Search hint (computers)",
+  mobile_placeholder: "Search hint (phones)",
+  link_text: "Link wording",
+  label: "Label",
+  mobile_label: "Label on phones",
+  subtitle: "Subtitle",
+  detail: "Detail",
   mobile_title: "Title on phones",
   kicker: "Line above the title",
   description: "Description",
@@ -46,6 +57,7 @@ const TEXT_LABELS = Object.freeze({
 });
 /* The pictures, by key. */
 const PICTURE_LABELS = Object.freeze({
+  icon_url: "Card picture",
   image: "Picture",
   desktop_background_image: "Background picture (computers)",
   mobile_background_image: "Background picture (phones)",
@@ -57,7 +69,7 @@ const PICTURE_LABELS = Object.freeze({
    admin a box whose changes never reach the app (BUG, 8 Dec 2026). */
 const SHADOWED_BY = Object.freeze({ locked_description: Object.freeze(["description", "desktop_description", "mobile_description"]) });
 /* Words of the page itself (not of a section), by key. */
-const PAGE_LABELS = Object.freeze({ mobile_header_title: "Title in the phone's top bar" });
+const PAGE_LABELS = Object.freeze({ mobile_header_title: "Title in the phone's top bar", code_label: "Error code", title: "Page title", description: "Description", help_intro: "Help introduction" });
 /* Link addresses, by key. */
 const LINK_LABELS = Object.freeze({ link_url: "Link address" });
 const MAX_LINK = 500;

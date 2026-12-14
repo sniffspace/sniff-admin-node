@@ -21,6 +21,7 @@ const pageHtml = require("./pages.html");
 const { KNOWN_PLACEHOLDERS, theLabel, checkText, checkHtml, checkLink } = require("./pages.rules");
 const { TEXT_LABELS, SHADOWED_BY, PAGE_LABELS, PICTURE_LABELS, LINK_LABELS, MAX_LINK, SIZED_BY_PICTURE, LOCKED_PICTURE, UPLOADED_PICTURE, HTML_KEYS, RICH_MAX, limitOf } = require("./pages.keys");
 const lists = require("./pages.lists");
+const { isLibraryPicture } = require("./pages.pictures");
 
 const LOCKED_TWIN = "This part of the page can't be changed here: its section name is used twice in the page file.";
 /* Keys that are never offered: a link's words belong to its paragraph. */
@@ -43,7 +44,7 @@ function fingerprint(value) {
 // what it is on the page, and where it shows - never its developer id ("hero_section").
 const SECTION_NAMES = Object.freeze({
   hero_section: ["Top banner", "The picture and words across the top of the page."],
-  value_section: ["Vision and mission", "The two cards with the vision and the mission."],
+  value_section: ["Vision and mission", "The cards that introduce the vision, mission and other values."],
   story_intro_section: ["Story heading", "The heading above the story."],
   story_rows_section: ["Our story", "The story, in rows of words beside a picture."],
   final_section: ["Closing message", "The message and picture at the bottom of the page."],
@@ -146,6 +147,14 @@ function inventory(screen) {
     if (typeof value !== "string") continue;
     pageFields.push({ path: `page/${key}`, label, kind: "text", format: "text", value, multiline: false, allow_line_breaks: false, required: value.trim() !== "", max: limitOf(value), empty: `Please enter ${theLabel(label)}.`, locked: false, lock_reason: null });
   }
+  if (!screen?.screen || ["home", "become_host"].includes(screen.screen)) {
+    for (const [key, entry] of Object.entries(screen?.managed_content?.text ?? {})) {
+      if (!/^[A-Za-z0-9_-]+$/.test(key) || FORBIDDEN_SEGMENTS.has(key) || typeof entry?.value !== "string") continue;
+      const value = entry.value;
+      const label = humanise(key);
+      pageFields.push({ path: `page/managed_content/text/${key}/value`, label, kind: "text", format: "text", value, multiline: value.length > 90 || value.includes("\n"), allow_line_breaks: value.includes("\n"), required: value.trim() !== "", max: limitOf(value), locked: false, lock_reason: null });
+    }
+  }
   return { sections: out, page_fields: pageFields };
 }
 
@@ -157,9 +166,14 @@ function inventory(screen) {
  * @returns {*} The value, or the MISSING symbol.
  */
 function valueAt(screen, path) {
+  if (path === "page/builder_layout") return "";
   if (typeof path !== "string" || path.length > 300) return MISSING;
   const parts = path.split("/");
   if (parts[0] === "page") {
+    if (parts.length === 5 && parts[1] === "managed_content" && parts[2] === "text" && parts[4] === "value" && !FORBIDDEN_SEGMENTS.has(parts[3]) && Object.hasOwn(screen?.managed_content?.text ?? {}, parts[3])) {
+      const value = screen.managed_content.text[parts[3]]?.value;
+      return typeof value === "string" ? value : MISSING;
+    }
     const known = parts.length === 2 && Object.prototype.hasOwnProperty.call(PAGE_LABELS, parts[1]) && screen && Object.prototype.hasOwnProperty.call(screen, parts[1]);
     return known && typeof screen[parts[1]] === "string" ? screen[parts[1]] : MISSING;
   }
@@ -194,6 +208,7 @@ function staleOf(screen, edits) {
   if (!stored.length) return stale;
   const outline = inventory(screen);
   const offered = new Map(outline.page_fields.map((field) => [field.path, field.kind]));
+  offered.set("page/builder_layout","layout");
   for (const section of outline.sections) {
     offered.set(section.switch_path, "switch");
     for (const field of section.fields) offered.set(field.path, field.kind);
@@ -202,7 +217,7 @@ function staleOf(screen, edits) {
     const path = edit && edit.path;
     const current = valueAt(screen, path);
     const kind = offered.get(path);
-    const fits = kind !== undefined && (kind === "list") === (edit.format === "list");
+    const fits = kind !== undefined && (kind === "list") === (edit.format === "list") && (kind === "layout") === (edit.format === "layout");
     if (current === MISSING || !fits || fingerprint(current) !== edit.was) stale.add(path);
   }
   return stale;
@@ -239,6 +254,13 @@ function check(screen, wanted, { pictureExists }) {
       continue;
     }
     seen.add(path);
+    if (path === "page/builder_layout") {
+      if (item.value === "") continue;
+      const design = require("./pages.design").checkDesign(item.value, screen);
+      if (design.error) errors[path] = design.error;
+      else edits.push({path,format:"layout",value:design.value,was:fingerprint("")});
+      continue;
+    }
     const field = offered.get(path);
     if (!field) {
       // Never over a list's own message for the same place (a word inside a list is named by its path too).
@@ -259,7 +281,7 @@ function check(screen, wanted, { pictureExists }) {
       value = item.value;
     } else if (field.kind === "picture") {
       const name = typeof item.value === "string" ? item.value.trim() : "";
-      if (name !== shipped && !(UPLOADED_PICTURE.test(name) && pictureExists(name))) {
+      if (typeof item.value!=="string" || (name && name !== shipped && !((UPLOADED_PICTURE.test(name) || isLibraryPicture(name)) && pictureExists(name)))) {
         errors[path] = "That picture was not uploaded here. Please upload it again.";
         continue;
       }

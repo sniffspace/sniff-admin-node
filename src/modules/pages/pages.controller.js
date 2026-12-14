@@ -11,7 +11,7 @@ const actor = (req) => ({ id: req.admin.id, user: req.adminUser });
 // GET /
 const list = async (req, res) => {
   const paging = parseListQuery(req.validQuery, { sortable: SORTS, defaultSort: "position", defaultOrder: "asc" });
-  return answer(res, await helper.list(req.validQuery, paging));
+  return answer(res, await helper.list(req.validQuery, paging, {includeBlocks:req.admin.permissions?.includes("builder.view")}));
 };
 // GET /:key
 const one = async (req, res) => answer(res, await helper.one(req.validParams.key));

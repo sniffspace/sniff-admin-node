@@ -6,7 +6,7 @@
 const SORTS = Object.freeze(["position", "name", "path", "group", "status", "published_date", "draft_date"]);
 
 /* Group filter values and the group each one names. */
-const GROUPS = Object.freeze({ content: "Content pages", legal: "Support and legal" });
+const GROUPS = Object.freeze({ content: "Content pages", legal: "Support and legal", site: "Site pages" });
 /* A page's status, most in need of attention first: a draft waits, the app shows changed words, or the file's own words. */
 const STATUS_RANK = Object.freeze({ draft: 0, live: 1, original: 2 });
 

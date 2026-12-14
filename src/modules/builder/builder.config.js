@@ -50,6 +50,15 @@ function isHttpsOrigin(entry) {
  *
  * @returns {{mediaOrigins: string[], embedHosts: string[]}} The two allow-lists.
  */
-const checkOptions = () => ({ mediaOrigins: listOf("BUILDER_MEDIA_ORIGINS", isHttpsOrigin), embedHosts: listOf("BUILDER_EMBED_HOSTS", (entry) => HOST.test(entry)) });
+const checkOptions = () => {
+  const mediaOrigins = listOf("BUILDER_MEDIA_ORIGINS", isHttpsOrigin);
+  if (!String(process.env.BUILDER_MEDIA_ORIGINS || "").trim() && process.env.AWS_S3_BUCKET && process.env.AWS_REGION) {
+    try {
+      const origin = new URL(require("../../services/s3.service").publicUrl("page-builder/check")).origin;
+      if (isHttpsOrigin(origin)) mediaOrigins.push(origin);
+    } catch { /* An incomplete storage configuration offers no origin. */ }
+  }
+  return { mediaOrigins, embedHosts: listOf("BUILDER_EMBED_HOSTS", (entry) => HOST.test(entry)) };
+};
 
 module.exports = { checkOptions };

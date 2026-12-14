@@ -102,16 +102,20 @@ const publicUrl = (key) => {
 };
 
 /**
- * Stores JPEG objects; all or nothing - if one fails, the ones already stored are removed again.
- * @returns {Promise<{urls: string[]} | {error: string}>}
+ * Stores objects in order; all or nothing - if one fails, the ones already stored are removed again.
+ *
+ * @param {{key: string, body: Buffer, contentType: string, cacheControl?: string}[]} items - What to store, and how it is served.
+ * @returns {Promise<{urls: string[]} | {error: string}>} The public addresses, or why nothing was kept.
  */
-const putPhotos = async (items) => {
+const putObjects = async (items) => {
   const bucket = process.env.AWS_S3_BUCKET;
   if (!bucket || !process.env.AWS_REGION) return { error: "not_configured" };
   const done = [];
   try {
     for (const item of items) {
-      await s3().send(new PutObjectCommand({ Bucket: bucket, Key: item.key, Body: item.body, ContentType: "image/jpeg" }));
+      const input = { Bucket: bucket, Key: item.key, Body: item.body, ContentType: item.contentType };
+      if (item.cacheControl) input.CacheControl = item.cacheControl;
+      await s3().send(new PutObjectCommand(input));
       done.push(item.key);
     }
     return { urls: items.map((i) => publicUrl(i.key)) };
@@ -120,6 +124,12 @@ const putPhotos = async (items) => {
     return { error: (error && (error.name || error.message)) || "s3_error" };
   }
 };
+
+/**
+ * Stores JPEG objects; all or nothing - if one fails, the ones already stored are removed again.
+ * @returns {Promise<{urls: string[]} | {error: string}>}
+ */
+const putPhotos = (items) => putObjects(items.map((item) => ({ key: item.key, body: item.body, contentType: "image/jpeg" })));
 
 /* Swappable in tests so a test can never reach a real bucket. */
 const setClientForTests = (fake) => {
@@ -134,4 +144,4 @@ async function incidentDocument(url) {
   try { return (await s3().send(new GetObjectCommand({Bucket:bucket,Key:key}))).Body; }
   catch { return null; }
 }
-module.exports = { incidentDocument, deletePhotos, putPhotos, publicUrl, keyFromUrl, collectUrls, setClientForTests };
+module.exports = { incidentDocument, deletePhotos, putPhotos, putObjects, publicUrl, keyFromUrl, collectUrls, setClientForTests };

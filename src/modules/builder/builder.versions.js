@@ -21,8 +21,11 @@ const { wallText } = require("../../helpers/db-date.helper");
 const log = require("../../helpers/log.helper");
 const { prepareContent, verifyStored } = require("./builder.content");
 const { compareContent } = require("./builder.compare");
+const { isBuilderAddress, ADDRESS_LOCK, REDIRECT_AT } = require("./builder.address");
 
 const KINDS = new Set(["page", "shared_part", "saved_section", "template", "component", "screen_words"]);
+/* Made only in the library (P2.1f), where each gets its name and key under the naming rules; never by a first draft. */
+const LIBRARY_KINDS = new Set(["component", "template", "saved_section"]);
 const CONTENT_TYPES = new Set(["blocks", "definition", "words"]);
 /* How long an "is editing" notice counts after the admin's editor last said so. */
 const EDITING_SECONDS = 120;
@@ -32,6 +35,7 @@ const BUSY = "Someone else is changing this page right now. Please try again in 
 const CHANGED = "Someone else changed this draft after you opened it. Load their version, or keep yours as a copy and add your changes again.";
 const DAMAGED = "This version's stored content no longer matches its fingerprint, so it can't be used. Ask a developer to check it.";
 const WRONG_TYPE = "This page is still looked after by the Page manager, so the page builder can't change it yet.";
+const NOT_IN_LIBRARY = "Add it to the library first: that is where it gets its name and key.";
 
 const DRAFT_ONLY = "WHERE id = :id AND kind = 'revision' AND state = 'draft' AND lock_version = :revision";
 /* The older columns get the blanks the old site's own pages hold; status '0' keeps the row off the old site's lists. */
@@ -39,21 +43,23 @@ const OLD_COLUMNS = "description, image_name, image_title, image_alt, gallery_im
 const OLD_VALUES = "'', '', '', '', '', '', '', '', 0, '0', :now, :now, :by, ''";
 const SQL = Object.freeze({
   /* The main row, through uq_page_main_entry. Never its content: that can be 12 MB. */
-  MAIN: "SELECT id, state, version_no, content_type, published_date, editing_by, editing_since FROM dtm_page WHERE main_entry = :entry",
+  MAIN: "SELECT id, name, slug, state, version_no, content_type, serve_from_builder, published_date, editing_by, editing_since, deleted_date FROM dtm_page WHERE main_entry = :entry",
+  BIN_PAGE: "UPDATE dtm_page SET deleted_date=:now, updated_by=:by, updated_date=:now WHERE id=:id AND kind='page' AND content_type='blocks' AND deleted_date IS NULL",
+  RESTORE_PAGE: "UPDATE dtm_page SET deleted_date=NULL, updated_by=:by, updated_date=:now WHERE id=:id AND kind='page' AND content_type='blocks' AND deleted_date IS NOT NULL",
   /* The one open draft, through uq_page_open_draft. */
   DRAFT: "SELECT id, version_no, lock_version, content, content_bytes, content_hash, note, updated_by, updated_date FROM dtm_page WHERE open_draft_of = :main",
   SCHEDULED: "SELECT version_no, publish_at, note, updated_by FROM dtm_page WHERE parent_id = :main AND kind = 'revision' AND state = 'scheduled' ORDER BY publish_at, version_no",
   /* Versions whose time has come, oldest first, so the latest one ends up live. No content: the sort never carries 12 MB a row. */
   DUE: "SELECT id FROM dtm_page WHERE parent_id = :main AND kind = 'revision' AND state = 'scheduled' AND publish_at <= :now ORDER BY publish_at, version_no",
   NEXT_VERSION: "SELECT COALESCE(MAX(version_no), 0) + 1 AS next FROM dtm_page WHERE parent_id = :main",
-  INSERT_MAIN: `INSERT INTO dtm_page (kind, entry_key, parent_id, slug, name, ${OLD_COLUMNS}, state, version_no, lock_version, content_type, schema_version, content_bytes, updated_by) VALUES (:kind, :key, NULL, :slug, :name, ${OLD_VALUES}, 'unpublished', 0, 0, :type, 1, 0, :by)`,
+  INSERT_MAIN: `INSERT INTO dtm_page (kind, entry_key, parent_id, slug, name, ${OLD_COLUMNS}, state, version_no, lock_version, content_type, schema_version, content_bytes, updated_by, serve_from_builder) VALUES (:kind, :key, NULL, :slug, :name, ${OLD_VALUES}, 'unpublished', 0, 0, :type, 1, 0, :by, :serve)`,
   INSERT_DRAFT: `INSERT INTO dtm_page (kind, entry_key, parent_id, slug, name, ${OLD_COLUMNS}, state, version_no, lock_version, content_type, schema_version, content, content_bytes, content_hash, note, restored_from_id, updated_by) VALUES ('revision', :key, :main, :slug, :name, ${OLD_VALUES}, 'draft', :version, 1, :type, 1, :content, :bytes, :hash, :note, :from, :by)`,
   SAVE_DRAFT: `UPDATE dtm_page SET content = :content, content_bytes = :bytes, content_hash = :hash, note = :note, restored_from_id = :from, lock_version = lock_version + 1, updated_by = :by, updated_date = :now ${DRAFT_ONLY}`,
   FREEZE: `UPDATE dtm_page SET state = 'published', published_by = :by, published_date = :at ${DRAFT_ONLY}`,
   /* The state and time are checked again in the UPDATE itself: whichever server gets there first publishes it, once. */
   FREEZE_DUE: "UPDATE dtm_page SET state = 'published', published_by = updated_by, published_date = :at WHERE id = :id AND kind = 'revision' AND state = 'scheduled' AND publish_at <= :now",
   COPY_LIVE:
-    "UPDATE dtm_page SET state = 'published', version_no = :version, content = :content, content_bytes = :bytes, content_hash = :hash, note = :note, published_by = :by, published_date = :at, updated_by = :by, updated_date = :now, lock_version = lock_version + 1 WHERE id = :main AND kind <> 'revision' AND parent_id IS NULL",
+    "UPDATE dtm_page SET state = 'published', serve_from_builder = IF(kind = 'saved_section' OR (kind = 'shared_part' AND entry_key IN ('site_header','site_footer')), 1, serve_from_builder), version_no = :version, content = :content, content_bytes = :bytes, content_hash = :hash, note = :note, published_by = :by, published_date = :at, updated_by = :by, updated_date = :now, lock_version = lock_version + 1 WHERE id = :main AND kind <> 'revision' AND parent_id IS NULL",
   SCHEDULE: `UPDATE dtm_page SET state = 'scheduled', publish_at = :at, updated_by = :by, updated_date = :now ${DRAFT_ONLY}`,
   UNSCHEDULE: "UPDATE dtm_page SET state = 'draft', publish_at = NULL, lock_version = lock_version + 1, updated_by = :by, updated_date = :now WHERE parent_id = :main AND version_no = :version AND kind = 'revision' AND state = 'scheduled'",
   DISCARD: `UPDATE dtm_page SET state = 'discarded', updated_by = :by, updated_date = :now ${DRAFT_ONLY}`,
@@ -174,6 +180,7 @@ async function applyDue(main, now) {
  */
 async function load(entry, now) {
   const main = await mainOf(entry);
+  if(entry.kind==='page' && main?.deleted_date)return {main,draft:null,problem:fail(409,"in_bin","Restore this page from the bin before editing it.")};
   if (main && main.content_type !== entry.contentType) return { main, draft: null, problem: fail(409, "wrong_type", WRONG_TYPE) };
   if (main) await applyDue(main, now);
   return { main, draft: await draftOf(main), problem: null };
@@ -225,7 +232,7 @@ async function writeDraft(entry, current, prepared, note, from, actor, now) {
       const [[next]] = await run(SQL.NEXT_VERSION, { main }, transaction);
       version = Number(next && next.next) || 1;
     } else {
-      main = insertIdOf(await run(SQL.INSERT_MAIN, { ...where, kind: entry.kind }, transaction));
+      main = insertIdOf(await run(SQL.INSERT_MAIN, { ...where, kind: entry.kind, serve: entry.publicOnPublish === true ? 1 : 0 }, transaction));
       // Never a version pointing at no entry: the transaction is undone instead.
       if (!Number.isInteger(main) || main <= 0) throw new Error(`dtm_page gave no id for the main row of ${entry.kind}:${entry.key}`);
     }
@@ -253,6 +260,27 @@ async function storeDraft(entry, current, prepared, note, from, actor, now, done
 }
 
 /**
+ * Reserves a new public address and creates its first unpublished draft atomically.
+ *
+ * @param {{name:string,slug:string}} body - The new page's name and address.
+ * @param {{id:number,user:object}} actor - The signed-in editor.
+ * @returns {Promise<object>} The entry key and draft marker, or the reason the address is unavailable.
+ */
+async function createPage({ name, slug }, actor) {
+  if (!isBuilderAddress(slug)) return fail(400, "invalid_address", "Choose an available page address of up to 100 characters.");
+  const entry = { kind: "page", key: crypto.randomUUID(), name, slug, contentType: "blocks", publicOnPublish: true };
+  const prepared = prepareContent({ sections: [{ id: "section-1", type: "section", v: 1, blocks: [{ id: "heading-1", type: "heading", v: 1, props: { text: name, level: 1 } }] }] });
+  return withNamedLock(ADDRESS_LOCK, BUSY, async () => {
+    const [redirect] = await rowsOf(REDIRECT_AT, { from: `/${slug}` });
+    if (redirect) return fail(409, "address_taken", "A redirect already uses this address. Choose another address.");
+    return storeDraft(entry, { main: null, draft: null }, prepared, "", null, actor, siteNow(new Date()), async (saved) => {
+      await record(actor, entry, "Builder page created", "the first draft was created", { version: saved.version });
+      return ok("Page created as a draft.", "builder_page_created", { key: entry.key, address: `/${slug}`, draft_token: saved.token, version: saved.version });
+    });
+  });
+}
+
+/**
  * What the editor opens with: the live version number, the open draft's token, the scheduled
  * versions and whether another admin is editing. Versions that have fallen due go live first.
  *
@@ -266,7 +294,7 @@ async function open(entry, actor, { now = new Date() } = {}) {
   if (problem) return problem;
   const clock = siteNow(now);
   let main = await mainOf(entry);
-  if (main && main.content_type === entry.contentType && (await rowsOf(SQL.DUE, { main: main.id, now: clock })).length) {
+  if (main && !main.deleted_date && main.content_type === entry.contentType && (await rowsOf(SQL.DUE, { main: main.id, now: clock })).length) {
     // A busy lock means another request is publishing them right now; this one just reads on.
     await locked(entry, () => applyDue(main, clock));
     main = await mainOf(entry);
@@ -277,6 +305,10 @@ async function open(entry, actor, { now = new Date() } = {}) {
   const editing = main.editing_by && Number(main.editing_by) !== Number(actor.id) && since && wallMs(clock) - wallMs(since) <= EDITING_SECONDS * 1000 ? { by: Number(main.editing_by), since } : null;
   return ok("Opened.", "builder_entry", {
     exists: true,
+    in_bin:Boolean(main.deleted_date),
+    name: main.name,
+    address: typeof main.slug === "string" ? `/${main.slug}` : null,
+    serve_from_builder: Number(main.serve_from_builder) === 1,
     state: main.state,
     live_version: Number(main.version_no),
     content_type: main.content_type,
@@ -305,6 +337,7 @@ async function saveDraft(entry, body, actor, { now = new Date() } = {}) {
   return locked(entry, async () => {
     const current = await load(entry, clock);
     if (current.problem) return current.problem;
+    if (!current.main && LIBRARY_KINDS.has(entry.kind)) return fail(404, "not_found", NOT_IN_LIBRARY);
     if (tokenOf(current.draft) !== body.draft_token) return changedAnswer(current.draft);
     return storeDraft(entry, current, prepared, body.note, null, actor, clock, async (saved) => {
       // Only a new version is written to the activity log: an autosave every few seconds would flood it.
@@ -613,4 +646,19 @@ async function stopEditing(entry, actor) {
   return ok("Noted.", "builder_editing", null);
 }
 
-module.exports = { SQL, EDITING_SECONDS, KINDS, affectedOf, insertIdOf, open, history, readVersion, compare, saveDraft, publish, schedule, cancelSchedule, discard, restore, liveAt, markEditing, stopEditing };
+/** Moves a managed page into or out of the bin under its edit lock, retaining all revisions. */
+async function setPageBin(key,body,actor){
+  const entry={kind:"page",key,contentType:"blocks"};
+  return locked(entry,async()=>{
+    const main=await mainOf(entry);
+    if(!main||main.content_type!=="blocks")return fail(404,"not_found","This managed page could not be found.");
+    if(Boolean(main.deleted_date)===body.in_bin)return ok("Page is already in the selected location.","builder_page_location",{in_bin:body.in_bin});
+    const draft=await draftOf(main);
+    if(tokenOf(draft)!==body.draft_token||Number(main.version_no)!==body.live_version)return changedAnswer(draft);
+    await run(body.in_bin?SQL.BIN_PAGE:SQL.RESTORE_PAGE,{id:main.id,by:actor.id,now:siteNow(new Date())});
+    await record(actor,entry,body.in_bin?"Builder page moved to bin":"Builder page restored",main.name,{id:main.id});
+    return ok(body.in_bin?"Page moved to bin.":"Page restored.","builder_page_location",{in_bin:body.in_bin});
+  });
+}
+
+module.exports = { setPageBin,SQL, EDITING_SECONDS, KINDS, LIBRARY_KINDS, affectedOf, insertIdOf, createPage, open, history, readVersion, compare, saveDraft, publish, schedule, cancelSchedule, discard, restore, liveAt, markEditing, stopEditing };

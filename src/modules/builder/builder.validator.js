@@ -3,8 +3,11 @@
 const Joi = require("joi");
 const { listQuerySchema } = require("../../helpers/pagination.helper");
 const { KINDS } = require("./builder.versions");
+const { isBuilderAddress } = require("./builder.address");
 const { MAX_BYTES, PART_BYTES, MAX_PARTS } = require("./builder.content");
 const { SORTS: REDIRECT_SORTS } = require("./builder.redirects");
+const { SORTS: LIBRARY_SORTS, KINDS: LIBRARY_KINDS } = require("./builder.library");
+const { SORTS: MEDIA_SORTS } = require("./builder.media");
 
 const WALL = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 /* "none" before there is a draft; "<version>.<revision>" of the draft the editor holds. */
@@ -26,6 +29,31 @@ const entryKeys = {
   kind: Joi.string().valid(...KINDS).required().messages({ "any.only": "That is not something the page builder keeps.", "any.required": "That is not something the page builder keeps." }),
   key: Joi.string().pattern(/^[a-z0-9_-]{1,100}$/).required().messages({ "string.pattern.base": "That name is not valid: use small letters, numbers, hyphens and underscores (up to 100).", "any.required": "That name is not valid." }),
 };
+/* P2.1f: the library. A name is what an admin reads and its key is made from it (7.1), so it is the NAME tier with
+   numbers and starts with a letter; a key can never be empty. */
+const KIND_CHOICE = "Choose a component, a template or a Saved section.";
+const NAME_NEEDED = "Give it a name.";
+const libraryKind = Joi.string().valid(...LIBRARY_KINDS).required().messages({ "any.only": KIND_CHOICE, "any.required": KIND_CHOICE, "string.empty": KIND_CHOICE, "string.base": KIND_CHOICE });
+const libraryName = Joi.string()
+  .normalize("NFC")
+  .trim()
+  .min(2)
+  .max(50)
+  .pattern(/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9 '’-]*$/)
+  .required()
+  .messages({
+    "any.required": NAME_NEEDED,
+    "string.empty": NAME_NEEDED,
+    "string.base": NAME_NEEDED,
+    "string.min": "The name needs at least 2 characters.",
+    "string.max": "The name can be up to 50 characters.",
+    "string.pattern.base": "The name can only use letters, numbers, spaces, ' and -, and starts with a letter.",
+  });
+const libraryDescription = Joi.string().trim().max(300).pattern(/^[^<>]*$/).allow("").default("").messages({ "string.max": "The description can be up to 300 characters.", "string.pattern.base": "The description can't contain < or >.", "string.base": "The description must be text." });
+/* P2.1g: a media file's description (its alt text) and title - plain text, like a library description. */
+const mediaText = (max, label) =>
+  Joi.string().trim().max(max).pattern(/^[^<>]*$/).allow("").messages({ "string.base": `The ${label} must be text.`, "string.max": `The ${label} can be up to ${max} characters.`, "string.pattern.base": `The ${label} can't contain < or >.` });
+const NO_MEDIA = "That file can't be found in the media library.";
 /* P2.1b: a save sent in parts - its id, and a part's place in it. */
 const upload = Joi.string().pattern(/^[0-9a-f]{32}$/).required().messages({ "string.pattern.base": "This save's id is not valid. Save the page again.", "any.required": "This save's id is missing. Save the page again.", "string.base": "This save's id is not valid. Save the page again." });
 const partIndex = Joi.number().integer().min(0).max(MAX_PARTS - 1).required().messages({ "number.base": "Say which part this is.", "number.integer": "Say which part this is.", "number.min": "Say which part this is.", "number.max": `A page can be sent in up to ${MAX_PARTS} parts.`, "any.required": "Say which part this is." });
@@ -76,6 +104,18 @@ const redirect = Joi.object({
 const NO_REDIRECT = "That redirect can't be found.";
 
 module.exports = {
+  canvasParts: Joi.object({
+    key: Joi.string().pattern(/^[a-z0-9_-]{1,100}$/).required(),
+    saved: Joi.string().allow("").max(5049).pattern(/^[a-z0-9_-]{1,100}(,[a-z0-9_-]{1,100}){0,49}$/).default(""),
+  }),
+  createPage: Joi.object({
+    name: name.max(150).required().messages({ "string.max": "The name can be up to 150 characters.", "any.required": "Enter a page name." }),
+    slug: Joi.string().max(100).custom((value, helpers) => isBuilderAddress(value) ? value : helpers.error("any.invalid")).required().messages({
+      "string.max": "The address can be up to 100 characters.", "any.invalid": "Choose an unused address with lower-case letters, numbers and hyphens. Use a slash between parts.",
+      "any.required": "Enter a page address.", "string.empty": "Enter a page address.",
+    }),
+  }),
+  pageList: listQuerySchema(["name", "slug", "state"]),
   entry: Joi.object(entryKeys),
   redirect,
   redirectParams: Joi.object({
@@ -121,4 +161,22 @@ module.exports = {
   liveAt: Joi.object({ at: moment("Give the moment") }),
   versions: listQuerySchema([]),
   none: Joi.object({}),
+  libraryParams: Joi.object({ kind: libraryKind }),
+  libraryEntryParams: Joi.object({ kind: libraryKind, key: entryKeys.key }),
+  pageKey:Joi.object({key:entryKeys.key}),
+  pageLocation:Joi.object({in_bin:Joi.boolean().strict().required(),draft_token:draftToken,live_version:Joi.number().integer().min(0).required()}),
+  libraryCreate: Joi.object({ name: libraryName, description: libraryDescription, content: Joi.object().unknown(true) }),
+  libraryEntry: Joi.object({ name: libraryName, description: libraryDescription }),
+  mediaParams: Joi.object({
+    id: Joi.number().integer().min(1).max(Number.MAX_SAFE_INTEGER).required().messages({ "number.base": NO_MEDIA, "number.integer": NO_MEDIA, "number.min": NO_MEDIA, "number.max": NO_MEDIA, "number.unsafe": NO_MEDIA, "any.required": NO_MEDIA }),
+  }),
+  mediaDetails: Joi.object({ alt_text: mediaText(255, "description").default(""), title: mediaText(150, "title").default("") }),
+  mediaChange: Joi.object({ alt_text: mediaText(255, "description"), title: mediaText(150, "title") }).min(1).messages({ "object.min": "Send a description, a title or both." }),
+  mediaList: listQuerySchema(Object.keys(MEDIA_SORTS)).keys({
+    state: Joi.string().valid("active", "hidden", "all").messages({ "any.only": "Show the files in the library, the hidden ones or both.", "string.base": "Show the files in the library, the hidden ones or both." }),
+    type: Joi.string().valid("picture", "pdf").messages({ "any.only": "Choose pictures or PDFs.", "string.base": "Choose pictures or PDFs." }),
+  }),
+  libraryList: listQuerySchema(Object.keys(LIBRARY_SORTS)).keys({
+    state: Joi.string().valid("active", "bin", "all").messages({ "any.only": "Show what is in the library, in the bin or both.", "string.base": "Show what is in the library, in the bin or both." }),
+  }),
 };

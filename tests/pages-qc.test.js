@@ -129,6 +129,18 @@ function runSql(text, r) {
       draft_id: draft && draft.id, draft_version: draft && draft.version_no, draft_revision: draft && draft.lock_version, draft_edits: draft && draft.content, draft_note: draft && draft.note, draft_by: draft && draft.updated_by, draft_updated_date: draft && draft.updated_date, ...namesOf(draft && draft.updated_by, "draft_by"),
     }], []];
   }
+  if(text.startsWith("WITH registered AS")){
+    const seen=runSql("SELECT m.entry_key AS screen_key,",{entries:PAGES.map(p=>"page:"+p.key)})[0];
+    const rows=PAGES.map((page,position)=>({...seen.find(x=>x.screen_key===page.key),screen_key:page.key,page_name:page.name,page_path:page.path,page_group:page.group,editor:"native",position}));
+    const search=(r.search||"").slice(1,-1).replace(/!([!_%])/g,"$1").toLowerCase();
+    const filtered=rows.filter(row=>(!r.group||row.page_group===r.group)&&(!search||[row.screen_key,row.page_name,row.page_path].some(v=>v.toLowerCase().includes(search)))&&
+      (!text.includes("WHERE (draft_id IS NOT NULL")||Boolean(row.draft_id))&&(!text.includes("WHERE (main_state = 'published'")||row.main_state==="published")&&(!text.includes("WHERE (draft_id IS NULL")||(!row.draft_id&&!row.live_version)));
+    if(text.includes("SELECT COUNT(*) AS total FROM page_directory"))return [[{total:filtered.length}],[]];
+    const match=text.match(/ORDER BY (\w+) IS NULL, \1 (ASC|DESC)/i);const col=match?.[1]||"position";
+    const pick=row=>col==="status_rank"?(row.draft_id?0:row.main_state==="published"?1:2):row[col];
+    filtered.sort((a,b)=>{const x=pick(a),y=pick(b);if(x==null||y==null)return x==null?(y==null?0:1):-1;const order=typeof x==="number"?x-y:String(x).localeCompare(String(y));return (match?.[2]==="DESC"?-order:order)||a.position-b.position;});
+    return [filtered.slice(r.offset,r.offset+r.limit),[]];
+  }
   if (text.startsWith("SELECT m.entry_key AS screen_key,")) {
     return [r.entries.map(mainOf).filter(Boolean).map((main) => {
       const draft = draftOf(main);
@@ -333,26 +345,24 @@ test("rights: signed out 401; a role without the Page manager 403 on every route
   assert.equal((await (await as(1)).get("/api/pages")).status, 200);
 });
 
-test("the list: all 21 pages in two groups, with what is live and what is waiting as a draft", async () => {
+test("the list: all 26 pages in three groups, with what is live and what is waiting as a draft", async () => {
   seed({ version: 1, state: "published", revision: 2, edits: [{ path: TITLE, value: "x", was: "y" }] });
   seed({ version: 2, state: "draft", revision: 3, edits: [] });
-  const res = await (await as(1)).get("/api/pages");
+  const res = await (await as(1)).get("/api/pages?per_page=50");
   assert.equal(res.status, 200);
-  assert.equal(res.body.data.rows.length, 21);
+  assert.equal(res.body.data.rows.length, 26);
   assert.equal(res.body.data.content_ready, true);
   const about = res.body.data.rows.find((r) => r.key === "about");
   assert.deepEqual([about.id, about.name, about.group, about.path, about.status], [1, "About Us", "Content pages", "/about-us", "draft"]);
-  assert.deepEqual(res.body.data.rows.map((r) => r.id), Array.from({ length: 21 }, (_, i) => i + 1), "every row carries its registry number as its id");
+  assert.deepEqual(res.body.data.rows.map((r) => r.id), Array.from({ length: 26 }, (_, i) => i + 1), "every row carries its registry number as its id");
   assert.deepEqual(about.live, { version: 1, edit_count: 1, published_by_name: "F1 Admin", published_date: NOW() });
   assert.deepEqual(about.draft, { version: 2, edit_count: 0, updated_by_name: "F1 Admin", updated_date: NOW() });
   const terms = res.body.data.rows.find((r) => r.key === "terms_of_service");
   assert.equal(terms.live, null);
   assert.equal(terms.draft, null);
-  // One query: the 21 main rows by their unique key, each with its open draft; the changes themselves
-  // are never read by a list, however long a draft is (they are counted once per version, below).
-  const query = written("SELECT m.entry_key AS screen_key")[0];
-  assert.match(query.sql, /FROM dtm_page m LEFT JOIN dtm_page d ON d\.open_draft_of = m\.id .*WHERE m\.main_entry IN \(:entries\)$/);
-  assert.deepEqual(query.replacements.entries, PAGES.map((page) => `page:${page.key}`));
+  const query = written("WITH registered AS").find(read => read.sql.includes("SELECT * FROM page_directory"));
+  assert.match(query.sql, /LEFT JOIN dtm_page d ON d\.open_draft_of=m\.id/);
+  assert.deepEqual(PAGES.map((_, index) => query.replacements["k" + index]), PAGES.map(page => page.key));
   assert.doesNotMatch(query.sql, /\b[md]\.content AS/);
 });
 
@@ -365,22 +375,24 @@ test("the list sorts, filters and searches on the server: every column, empty va
   assert.deepEqual((await keys("?sort=published_date&order=desc")).slice(0, 3), ["terms_of_service", "about", "our_pack"], "newest first, pages never published after them in list order");
   assert.deepEqual((await keys("?sort=published_date&order=asc")).slice(0, 3), ["about", "terms_of_service", "our_pack"], "empty values stay last when the order flips");
   assert.deepEqual((await keys("?sort=status&order=asc")).slice(0, 3), ["host_acknowledgement", "about", "terms_of_service"], "draft waiting, then changed, then the original words");
-  assert.deepEqual((await keys("?sort=name&order=asc")).slice(0, 2), ["about", "benefits"]);
+  assert.deepEqual((await keys("?sort=name&order=asc")).slice(0, 2), ["about", "become_host"]);
   const drafts = (await admin.get("/api/pages?status=draft")).body.data;
   assert.deepEqual([drafts.total, drafts.rows.map((r) => r.key)], [1, ["host_acknowledgement"]]);
   assert.equal((await admin.get("/api/pages?status=live")).body.data.total, 2);
-  assert.equal((await admin.get("/api/pages?status=original")).body.data.total, 18);
+  assert.equal((await admin.get("/api/pages?status=original")).body.data.total, 23);
   assert.equal((await admin.get("/api/pages?group=legal")).body.data.total, 11);
   assert.equal((await admin.get("/api/pages?group=content")).body.data.total, 10);
   assert.deepEqual(await keys("?search=acknowledgement"), ["guest_acknowledgement", "host_acknowledgement"]);
   assert.deepEqual(await keys("?search=waiver"), [], "the Dog Waiver and the old combined page are not edited here (8 Dec 2026)");
   assert.deepEqual(await keys("?search=%2Fnews-room"), ["media"]);
   const second = (await admin.get("/api/pages?per_page=10&page=3")).body.data;
-  assert.deepEqual([second.total, second.rows.length, second.total_pages], [21, 1, 3]);
+  assert.deepEqual([second.total, second.rows.length, second.total_pages], [26, 6, 3]);
   assert.equal((await admin.get("/api/pages?sort=edits")).status, 400);
   assert.equal((await admin.get("/api/pages?status=deleted")).status, 400);
-  assert.equal(written("SELECT m.entry_key AS screen_key").length, 13, "one query per list answer, whatever the sort or filter");
-  assert.equal(sqls.filter((s) => /\bdtm_user\b/.test(s.sql) && !s.sql.startsWith("SELECT m.entry_key")).length, 0, "the admins' names come with that one query");
+  const reads = written("WITH registered AS");
+  assert.equal(reads.filter(read => read.sql.includes("SELECT * FROM page_directory")).length, 13);
+  assert.equal(reads.filter(read => read.sql.includes("SELECT COUNT(*) AS total FROM page_directory")).length, 13);
+  assert.equal(sqls.filter(s => /\bdtm_user\b/.test(s.sql) && !s.sql.startsWith("WITH registered AS")).length, 0);
 });
 
 test("the page builder's columns not on this database yet: the list opens with every page as the original and says so, a page opens to read, and every write answers 503 in plain words", async () => {
@@ -389,7 +401,7 @@ test("the page builder's columns not on this database yet: the list opens with e
   missingColumns = true;
   const list = await admin.get("/api/pages");
   assert.equal(list.status, 200, "the screen must not fail because the table is missing");
-  assert.equal(list.body.data.total, 21);
+  assert.equal(list.body.data.total, 26);
   assert.equal(list.body.data.table_ready, false);
   assert.ok(list.body.data.rows.every((row) => row.status === "original" && row.live === null && row.draft === null));
   const page = await admin.get("/api/pages/about");
@@ -651,7 +663,7 @@ test("one page: a list is sent whole - cards, rows with their pictures, a legal 
   sources.set("about", WITH_LISTS());
   const page = (await (await as(1)).get("/api/pages/about")).body.data;
   const cards = fieldOf(page, CARDS);
-  assert.deepEqual([cards.kind, cards.of, cards.label, cards.entry, cards.fixed, cards.min, cards.max, cards.edited], ["list", "object", "Cards", "Card", false, 1, 24, false]);
+  assert.deepEqual([cards.kind, cards.of, cards.label, cards.entry, cards.fixed, cards.min, cards.max, cards.edited], ["list", "object", "Cards", "Card", false, 0, null, false]);
   assert.deepEqual(cards.value, [{ origin: 0, title: "Vision", body: "<p>To create parks.</p>" }, { origin: 1, title: "Mission", body: "<p>To connect dogs.</p>" }]);
   assert.deepEqual([cards.current, cards.start, cards.draft], [undefined, undefined, undefined], "a copy equal to the file's own list is not sent again");
   assert.deepEqual(fieldOf(page, ROWS).value.map((row) => [row.image, row.body]), [["about-myth.webp", ["<p>One.</p>", "<p>Two.</p>"]], ["about-truth.webp", ["<p>Three.</p>"]]]);
@@ -1025,7 +1037,7 @@ test("P1.5: the changes are counted once per stored version, never on every load
   const history = (await admin.get("/api/pages/about")).body.data.history;
   assert.deepEqual(history.map((h) => [h.version, h.state, h.edit_count]), [[2, "published", 1], [1, "archived", 2]]);
   assert.equal(counting().length, 1, "nothing saved here, and nothing counted before, is counted again");
-  for (const sql of [written("SELECT m.entry_key AS screen_key")[0].sql, written("SELECT v.version_no AS version")[0].sql]) {
+  for (const sql of [written("WITH registered AS")[0].sql, written("SELECT v.version_no AS version")[0].sql]) {
     assert.doesNotMatch(sql, /\bcontent\b/, "neither the list nor the history reads the stored changes");
   }
 });

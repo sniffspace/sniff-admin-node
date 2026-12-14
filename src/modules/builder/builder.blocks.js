@@ -14,14 +14,22 @@
 // added to BLOCKS in Phase 5; the app's renderer (Phase 3) draws exactly what is described here.
 const { clean } = require("../pages/pages.html");
 const { MAX_DEPTH } = require("./builder.content");
+const styleChoices = require("./builder.styles");
 
 const MAX_ERRORS = 50;
-const NODE_KEYS = new Set(["id", "type", "v", "props", "style", "advanced", "blocks"]);
+// `from` (P2.4) names the import's link of a block into the old app's screen; see OLD_APP_KEYS.
+const NODE_KEYS = new Set(["id", "type", "v", "props", "style", "advanced", "blocks", "from"]);
+// P2.4, the old-app view (design 10.4): an imported page keeps `old_app: { screen, base, links }`, the
+// screen's original JSON and where each block came from. sniff-node uses it only while it has the
+// fingerprint the import recorded (sniff-node src/config/oldAppBases.config.js), so it is kept exactly
+// as it is - never cleaned, it is today's file - and only its form is checked here.
+const OLD_APP_KEYS = ["screen", "base", "links"];
+const OLD_SCREEN = /^[a-z0-9_]{1,100}$/;
+// Names that could reach an object's prototype are never a link's name.
+const FORBIDDEN_NAMES = new Set(["__proto__", "prototype", "constructor"]);
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY = /^[a-z0-9_-]{1,100}$/;
-const TOKEN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const DEVICES = ["phone", "tablet", "desktop"];
-const STYLE_KEYS = new Set(["colour", "background", "text_size", "text_weight", "align", "spacing_top", "spacing_bottom", "spacing_left", "spacing_right", "gap", "radius", "shadow", "width", "height", "picture_shape", "picture_fit"]);
 /* The app's own picture files, as the page files name them (the same rule as the Page manager's). */
 const SHIPPED_PICTURE = /^(?:[A-Za-z0-9][A-Za-z0-9 ._-]*\/)*[A-Za-z0-9][A-Za-z0-9 ._-]*\.(?:webp|png|jpe?g|gif|avif)$/i;
 const VIDEO_FILE = /\.(?:mp4|webm|mov)$/i;
@@ -47,7 +55,7 @@ const listOf = (label) => block(label, { title: text(150, "the title"), limit: i
 const BLOCKS = Object.freeze({
   section: block("Section", { background_picture: picture("the background picture") }, true),
   box: block("Box", {}, true),
-  columns: block("Columns", { count: int(1, 6, "the number of columns") }, true),
+  columns: block("Columns", { count: int(1, 6, "the number of columns"), split: choice(["equal","narrow-left","wide-left"], "the column widths"), image_position: choice(["auto", "left", "right"], "the image position") }, true),
   grid: block("Grid", { columns: int(1, 6, "the number of columns") }, true),
   spacer: block("Spacer"),
   divider: block("Divider"),
@@ -65,7 +73,7 @@ const BLOCKS = Object.freeze({
   table: block("Table", { rows: items(200, { cells: strings(20, 1000, "the cells") }, "the rows"), header: bool("first row is a heading") }),
   tabs: block("Tabs", { labels: strings(12, 80, "the tab names") }, true),
   accordion: block("Accordion", { labels: strings(50, 300, "the headings") }, true),
-  carousel: block("Carousel", { auto_play: bool("move by itself") }, true),
+  carousel: block("Slider", { auto_play: bool("play slides automatically") }, true),
   popup: block("Popup", { title: text(150, "the title"), trigger_label: text(80, "the button's label") }, true),
   gallery: block("Gallery", { items: items(100, { src: picture("the picture", { required: true }), alt: text(300, "a description of the picture") }, "the pictures") }),
   show_more: block("Show more", { label: text(80, "the label"), less_label: text(80, "the label when open") }, true),
@@ -139,7 +147,7 @@ function httpsUrl(address) {
  *   A cleaned copy to store (the content given is never changed), the places whose rich text was
  *   cleaned, and up to 50 problems, each with its place.
  */
-function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = [], savedSections = true } = {}) {
+function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = [], savedSections = true, sitePart = null } = {}) {
   const publishing = mode === "publish";
   const origins = new Set(mediaOrigins);
   const hosts = new Set(embedHosts);
@@ -235,12 +243,23 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
     return kept;
   }
 
-  const tokenOk = (value) => typeof value === "string" && value.length <= 40 && TOKEN.test(value);
-  /** Checks style settings: known names, each a design token or one token per device. */
+  /**
+   * Checks the selected theme values before the block can be saved or published.
+   *
+   * @param {object} value - Style settings for the block.
+   * @param {string} path - Location in the page for validation messages.
+   * @param {string} name - Block label for the editor.
+   * @returns {object} The original settings, including any supported legacy spelling.
+   */
   function style(value, path, name) {
     if (!isObject(value)) return add(path, "wrong_type", `${name}: the style settings are not valid.`), value;
     for (const [key, chosen] of Object.entries(value)) {
-      const good = STYLE_KEYS.has(key) && (tokenOk(chosen) || (isObject(chosen) && Object.keys(chosen).length > 0 && Object.entries(chosen).every(([device, token]) => DEVICES.includes(device) && tokenOk(token))));
+      const options = Object.hasOwn(styleChoices, key) ? styleChoices[key] : [];
+      // The renderer also accepts the older spelling in saved pages.
+      const allowed = (token) => options.includes(token) || (key === "align" && token === "center");
+      const good = isObject(chosen)
+        ? Object.keys(chosen).length > 0 && Object.entries(chosen).every(([device, token]) => DEVICES.includes(device) && allowed(token))
+        : allowed(chosen);
       if (!good) add(`${path}.${key}`, "bad_style", `${name}: choose the style "${String(key).slice(0, 40)}" from the list.`);
     }
     return value;
@@ -286,6 +305,10 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
       else if (key === "props") kept.props = isObject(value.props) ? fields(value.props, spec.fields, `${path}.props`, name) : (add(`${path}.props`, "wrong_type", `${name}: its settings are not valid.`), value.props);
       else if (key === "style") kept.style = style(value.style, `${path}.style`, name);
       else if (key === "advanced") kept.advanced = advanced(value.advanced, `${path}.advanced`, name);
+      else if (key === "from") {
+        if (typeof value.from !== "string" || !ID.test(value.from) || FORBIDDEN_NAMES.has(value.from)) add(`${path}.from`, "bad_from", `${name}: its link to the old app's screen is not valid.`);
+        else kept.from = value.from;
+      }
       else if (key === "blocks") {
         if (!spec.holds) add(`${path}.blocks`, "no_children", `${name} can't hold other blocks.`);
         else if (!Array.isArray(value.blocks)) add(`${path}.blocks`, "wrong_type", `${name}: its blocks must be a list.`);
@@ -307,13 +330,39 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
     add("", "not_a_page", "A page must hold a list of sections.");
     return { ok: false, content: null, cleaned, errors, more };
   }
-  for (const key of Object.keys(content)) if (key !== "sections") add(key, "unknown_field", `A page has no part called "${String(key).slice(0, 40)}".`);
+  for (const key of Object.keys(content)) if (key !== "sections" && key !== "old_app" && !(key === "navigation" && sitePart) && !(["notice", "brand"].includes(key) && sitePart === "site_header") && !(["social", "phone_menus"].includes(key) && sitePart === "site_footer")) add(key, "unknown_field", `A page has no part called "${String(key).slice(0, 40)}".`);
+  if (Object.hasOwn(content, "navigation")) {
+    const path = require("./builder.navigation").menuProblem(content.navigation, sitePart, publishing);
+    if (path) add(path, "invalid_menu", "Check the menu label and destination. Use a site path or a full web address.");
+  }
+  if (Object.hasOwn(content, "notice") && sitePart === "site_header") {
+    const path = require("./builder.navigation").noticeProblem(content.notice, publishing);
+    if (path) add(path, "invalid_notice", "Check the announcement text. A linked phrase must appear in the announcement and have a site path or secure web address.");
+  }
+  if (sitePart === "site_footer" && Object.hasOwn(content, "phone_menus") && typeof content.phone_menus !== "boolean") {
+    add("phone_menus", "invalid_boolean", "Choose whether footer menus appear on phones.");
+  }
+  for (const [key, fields] of [["brand", ["logo", "share_image"]], ["social", ["facebook", "instagram", "tiktok", "youtube"]]]) {
+    if (Object.hasOwn(content, key) && !require("./builder.navigation").validSiteUrls(content[key], fields))
+      add(key, "invalid_site_address", "Choose a secure web address or clear the setting to use the original.");
+  }
+  const hasOldApp = Object.hasOwn(content, "old_app");
+  if (hasOldApp) {
+    const oldApp = content.old_app;
+    const wellFormed = isObject(oldApp) && Object.keys(oldApp).length === OLD_APP_KEYS.length && OLD_APP_KEYS.every((key) => Object.hasOwn(oldApp, key))
+      && typeof oldApp.screen === "string" && OLD_SCREEN.test(oldApp.screen) && isObject(oldApp.base) && isObject(oldApp.links);
+    if (!wellFormed) add("old_app", "bad_old_app", "The record of the old app's screen that this page keeps is not valid.");
+  }
   const sections = [];
   for (let i = 0; i < content.sections.length && !full(); i += 1) sections.push(walk(content.sections[i], `sections[${i}]`, 0));
   // One more problem than the list holds is enough to say there are more.
   if (full() && sections.length < content.sections.length) more = true;
   const ok = errors.length === 0;
-  return { ok, content: ok ? { sections } : null, cleaned, errors, more };
+  return { ok, content: ok ? { sections, ...(hasOldApp ? { old_app: content.old_app } : {}), ...(content.navigation ? { navigation: content.navigation } : {}), ...(content.notice ? { notice: content.notice } : {}), ...(content.brand ? { brand: content.brand } : {}), ...(content.social ? { social: content.social } : {}), ...(Object.hasOwn(content, "phone_menus") ? { phone_menus: content.phone_menus } : {}) } : null, cleaned, errors, more };
 }
 
-module.exports = { BLOCKS, MAX_ERRORS, checkBlocks, safeLink };
+// Only offer block versions the visitor renderer draws. Stored pages can still contain newer blocks.
+const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote table tabs accordion gallery carousel show_more count saved_section".split(" ");
+const editorBlocks = Object.fromEntries(EDITABLE_TYPES.map((type) => [type, BLOCKS[type]]));
+
+module.exports = { BLOCKS, editorBlocks, MAX_ERRORS, checkBlocks, safeLink };

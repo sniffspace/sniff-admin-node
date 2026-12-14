@@ -12,11 +12,12 @@ const draftToken = Joi.string()
 const path = Joi.string().max(300).pattern(/^(?:sections|page)\/[^<>]+$/).required().messages({ "string.pattern.base": "That part of the page can't be changed here.", "string.max": "That part of the page can't be changed here.", "any.required": "Say which part of the page this is for.", "string.base": "That part of the page can't be changed here." });
 /* A whole list (cards, rows, steps, paragraphs, a legal text's blocks): its entries are checked one by
    one against the page file (pages.lists.js), which reads only the keys it knows. */
-const wholeList = Joi.array().max(1000).items(Joi.alternatives().try(Joi.string().allow("").max(100000), Joi.object().unknown(true)));
+const wholeList = Joi.array().items(Joi.alternatives().try(Joi.string().allow("").max(100000), Joi.object().unknown(true)));
 
 module.exports = {
   list: listQuerySchema(SORTS).keys({
-    group: Joi.string().valid("content", "legal").messages({ "any.only": "Choose content pages or support and legal pages." }),
+    group: Joi.string().valid("content", "legal", "site").messages({ "any.only": "Choose a valid page group." }),
+    state:Joi.string().valid("active","bin"),
     status: Joi.string().valid("original", "live", "draft").messages({ "any.only": "Choose original words, changed or draft waiting." }),
   }),
   key: Joi.object({ key: Joi.string().pattern(/^[a-z0-9_]{1,64}$/).required().messages({ "string.pattern.base": "That page name is not valid.", "any.required": "That page name is not valid." }) }),
@@ -27,7 +28,7 @@ module.exports = {
        A value may be longer than the 20,000-character field limit as sent: pasted HTML carries
        attributes and styles that cleaning removes, and the limit is checked on what is kept. */
     edits: Joi.array()
-      .items(Joi.object({ path, value: Joi.alternatives().try(Joi.string().allow("").max(100000), Joi.boolean(), wholeList).required().messages({ "alternatives.match": "Please enter words or choose on or off.", "any.required": "Please enter words or choose on or off." }) }))
+      .items(Joi.object({ path, value: Joi.alternatives().try(Joi.string().allow("").max(100000), Joi.boolean(), Joi.when("path", { is: Joi.string().pattern(/\/(?:cards|rows)$/), then: wholeList, otherwise: wholeList.max(1000) })).required().messages({ "alternatives.match": "Please enter words or choose on or off.", "any.required": "Please enter words or choose on or off." }) }))
       .max(3000)
       .required()
       .messages({ "array.max": "A draft can hold up to 3,000 changes.", "any.required": "Send the page's changes.", "array.base": "Send the page's changes as a list." }),

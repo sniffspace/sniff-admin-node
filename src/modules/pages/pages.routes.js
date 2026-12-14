@@ -19,6 +19,13 @@ const onePicture = (req, res, next) =>
 const router = express.Router();
 router.use(requireAdmin);
 router.get("/", requirePermission("pages.view"), validate(v.list, "query"), controller.list);
+const faq = require("./pages.faq");
+router.get("/home/faqs", requirePermission("pages.view"), validate(faq.query,"query"), faq.handle);
+router.get("/home/faqs/:id", requirePermission("pages.view"), validate(faq.params,"params"), faq.handle);
+router.put("/home/faqs/:id", requirePermission("pages.edit"), validate(faq.params,"params"), validate(faq.body), faq.handle);
+const seo = require("./pages.seo");
+router.get("/:key/seo", requirePermission("pages.view"), validate(v.key, "params"), seo.handle(false));
+router.put("/:key/seo", requirePermission("pages.edit"), validate(v.key, "params"), validate(seo.body), seo.handle(false));
 router.get("/:key", requirePermission("pages.view"), validate(v.key, "params"), controller.one);
 router.put("/:key/draft", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.draft), controller.saveDraft);
 router.post("/:key/publish", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.token), controller.publish);

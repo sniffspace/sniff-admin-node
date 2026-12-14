@@ -37,6 +37,8 @@ const { wallText } = require("../../helpers/db-date.helper");
 const log = require("../../helpers/log.helper");
 const { adminPort } = require("../../config/env");
 const content = require("./pages.content");
+const mediaLibrary = require("../builder/builder.media");
+const { isLibraryPicture, confirmedPictures } = require("./pages.pictures");
 const pageHtml = require("./pages.html");
 const pageLists = require("./pages.lists");
 const { PAGES, pageOf } = require("./pages.registry");
@@ -51,7 +53,7 @@ const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const UNKNOWN_PAGE = "That page is not one the Page manager looks after.";
 const NOT_SET_UP = "The Page manager can't read the app's pages: LIVE_BACKEND_BASE_URL is not set on this admin server. Ask a developer to set it to the app server's address.";
-const UPLOADS_NOT_SET_UP = "Picture uploads are not set up on this server yet (APP_MEDIA_DIR is missing). The words can still be changed.";
+const UPLOADS_NOT_SET_UP = "Picture storage is unavailable. Check the media library’s S3 setup or the app picture folder.";
 const SOURCE_UNREACHABLE = "The app server could not be reached to read this page. Please try again in a moment.";
 const SOURCE_OUTDATED = "The app server does not have the Page manager's reader yet. Ask a developer to deploy the sniff-node update that adds /api/page-source.";
 const SOURCE_INVALID = "The app server sent this page in a form the Page manager does not recognise. Ask a developer to check it.";
@@ -195,7 +197,7 @@ const picturesDir = () => (mediaDir() ? path.join(mediaDir(), "app-images") : nu
 const baseUrl = () => text(process.env.LIVE_BACKEND_BASE_URL).replace(/\/+$/, "").replace(/\/api$/i, "");
 /** The web address of a picture in the app's pictures folder, or null when this server does not know its own address. */
 const pictureUrl = (name) =>
-  typeof name === "string" && name && baseUrl() && !name.includes("..") ? `${baseUrl()}/media/app-images/${name.split("/").map(encodeURIComponent).join("/")}` : null;
+  isLibraryPicture(name) ? name : typeof name === "string" && name && baseUrl() && !name.includes("..") ? `${baseUrl()}/media/app-images/${name.split("/").map(encodeURIComponent).join("/")}` : null;
 /** Where the app's pictures are served from, so the builder can show any picture of a list by its name. */
 const pictureBase = () => (baseUrl() ? `${baseUrl()}/media/app-images/` : null);
 /** Whether two values of a field are the same: words and switches as they are, lists entry by entry. */
@@ -306,7 +308,7 @@ async function readScreen(page) {
   if (pointsAtThisServer(baseUrl())) return { failure: fail(503, "source_is_admin", SOURCE_IS_ADMIN) };
   let res;
   try {
-    res = await fetch(`${baseUrl()}/api/page-source/${encodeURIComponent(page.key)}`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) });
+    res = await fetch(`${baseUrl()}/api/page-source/${encodeURIComponent(page.key)}`, { headers: { Accept: "application/json", "X-Page-Picture-Sizes": "1" }, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) });
   } catch (error) {
     console.error(`[pages] ${page.key}: the app server could not be reached (${error.name}: ${error.message})`);
     return { failure: fail(503, "source_unreachable", SOURCE_UNREACHABLE) };
@@ -324,11 +326,13 @@ async function readScreen(page) {
     return { failure: fail(503, "source_outdated", SOURCE_OUTDATED) };
   }
   const screen = body && body.success === "1" && body.data ? body.data.screen : null;
-  if (!res.ok || !screen || typeof screen !== "object" || screen.screen !== page.key || !Array.isArray(screen.sections)) {
+  const wordsOnly = ["sitemap", "subscription_success"].includes(page.key) && body?.data?.key === page.key && !screen?.screen && Boolean(screen?.managed_content?.text);
+  const named = screen?.screen === page.key && (Array.isArray(screen.sections) || ["layout", "not_found"].includes(page.key));
+  if (!res.ok || (!wordsOnly && !named)) {
     console.error(`[pages] ${page.key}: the app server answered ${res.status} without the page asked for`);
     return { failure: fail(502, "source_invalid", SOURCE_INVALID) };
   }
-  return { screen };
+  return { screen, pictureSizes: body.data.picture_sizes || {} };
 }
 
 /**
@@ -359,11 +363,15 @@ async function currentRows(key) {
  * @param {{page: number, perPage: number, offset: number, limit: number, sort: string, order: string}} paging - The parsed paging.
  * @returns {Promise<object>} The outcome, with one page of rows and the total.
  */
-async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limit: 25, sort: "position", order: "asc" }) {
+async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limit: 25, sort: "position", order: "asc" }, {includeBlocks = false} = {}) {
+  let unified = null;
   let found = [];
   let tableReady = true;
   try {
-    [found] = await sequelize.query(LIST_SQL, { replacements: { entries: PAGES.map((page) => entryOf(page.key)) } });
+    if (includeBlocks) {
+      unified = await require("./pages.directory").directory(query,paging);
+      found = unified.found;
+    } else [found] = await sequelize.query(LIST_SQL, { replacements: { entries: PAGES.map((page) => entryOf(page.key)) } });
   } catch (error) {
     // Before the builder's columns exist every page shows its original words, exactly as the app does.
     if (!tableMissing(error)) throw error;
@@ -371,8 +379,8 @@ async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limi
   }
   const hasLive = (row) => row.main_state === "published" && Number(row.live_version) > 0;
   const counts = await countsOf([
-    ...found.filter(hasLive).map((row) => ({ id: Number(row.main_id), hash: row.live_hash })),
-    ...found.filter((row) => isSet(row.draft_id)).map((row) => ({ id: Number(row.draft_id), hash: row.draft_hash })),
+    ...found.filter(row=>row.editor!=="blocks" && hasLive(row)).map((row) => ({ id: Number(row.main_id), hash: row.live_hash })),
+    ...found.filter((row) => row.editor!=="blocks" && isSet(row.draft_id)).map((row) => ({ id: Number(row.draft_id), hash: row.draft_hash })),
   ]);
   const byKey = new Map();
   for (const row of found) {
@@ -382,9 +390,14 @@ async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limi
     byKey.set(row.screen_key, entry);
   }
   const pages = PAGES.map((page, position) => pageList.rowOf(page, position, byKey.get(page.key) || {}));
-  const matching = pageList.sortRows(pageList.filterRows(pages, query), paging);
-  const rows = matching.slice(paging.offset, paging.offset + paging.limit).map(({ position, ...row }) => row);
-  return ok("Pages", "pages_list", { rows, total: matching.length, page: paging.page, per_page: paging.perPage, total_pages: Math.max(1, Math.ceil(matching.length / paging.perPage)), content_ready: Boolean(baseUrl()), uploads_ready: Boolean(mediaDir()), table_ready: tableReady });
+  const matching = unified ? found.map(item => {
+    const position = Number(item.position);
+    const row = pageList.rowOf({key:item.screen_key,name:item.page_name,group:item.page_group,path:item.page_path},position,byKey.get(item.screen_key) || {});
+    return {...row, id: item.editor === "blocks" ? -Number(item.main_id) : position+1, editor:item.editor,in_bin:Boolean(item.deleted_date), status:item.editor === "blocks" && !row.live ? "draft" : row.status};
+  }) : pageList.sortRows(pageList.filterRows(pages, query), paging);
+  const total = unified?.total ?? matching.length;
+  const rows = (unified ? matching : matching.slice(paging.offset, paging.offset + paging.limit)).map(({ position, ...row }) => row);
+  return ok("Pages", "pages_list", { rows, total, page: paging.page, per_page: paging.perPage, total_pages: Math.max(1, Math.ceil(total / paging.perPage)), content_ready: Boolean(baseUrl()), uploads_ready: Boolean(mediaDir()) || !mediaLibrary.storageProblem(), table_ready: tableReady });
 }
 
 /**
@@ -397,7 +410,7 @@ async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limi
 async function one(key) {
   const page = pageOf(key);
   if (!page) return fail(404, "not_found", UNKNOWN_PAGE);
-  const { screen, failure } = await readScreen(page);
+  const { screen, failure, pictureSizes } = await readScreen(page);
   if (failure) return failure;
   let main = null;
   let draft = null;
@@ -545,7 +558,9 @@ async function one(key) {
     // The live version is 'published'; an earlier one is 'archived', as the Page manager has always named them.
     history: history.map((row) => ({ version: Number(row.version), state: live && Number(row.version) === live.version ? "published" : "archived", note: text(row.note), edit_count: historyCounts.get(Number(row.id)) || 0, published_by_name: nameOf(row.by_first, row.by_last, row.published_by), published_date: wallText(row.published_date) || null })),
     placeholders: content.KNOWN_PLACEHOLDERS.map((name) => `{{${name}}}`),
-    uploads_ready: Boolean(mediaDir()),
+    uploads_ready: Boolean(mediaDir()) || !mediaLibrary.storageProblem(),
+    picture_sizes: pictureSizes,
+    builder_layout: state("page/builder_layout", "", false),
     table_ready: tableReady,
   });
 }
@@ -605,7 +620,8 @@ async function saveDraft(key, body, actor) {
   if (!page) return fail(404, "not_found", UNKNOWN_PAGE);
   const { screen, failure } = await readScreen(page);
   if (failure) return failure;
-  const checked = content.check(screen, body.edits, { pictureExists });
+  const remote = await confirmedPictures(body.edits);
+  const checked = content.check(screen, body.edits, { pictureExists: name => remote.has(name) || pictureExists(name) });
   const problems = Object.keys(checked.errors);
   if (problems.length) return fail(400, "validation", "Please check the highlighted fields.", { field: problems[0], errors: checked.errors });
   if (draftTooLarge(checked.edits)) return fail(413, "too_large", TOO_LARGE);
@@ -654,6 +670,8 @@ async function publish(key, token, actor) {
     if (!draft) return fail(404, "no_draft", "This page has no draft to publish.");
     if (tokenOf(draft) !== token) return fail(409, "changed", CHANGED);
     const edits = parseEdits(draft.edits);
+    const design = edits.find(edit=>edit.path==="page/builder_layout");
+    if (design) {const checked=require("./pages.design").checkDesign(design.value,screen,"publish"); if(checked.error)return fail(400,"invalid",checked.error);}
     const stale = [...content.staleOf(screen, edits)];
     if (stale.length) {
       const changes = stale.length === 1 ? "1 change no longer fits" : `${stale.length} changes no longer fit`;
@@ -788,8 +806,8 @@ async function picture(key, fieldPath, file, actor) {
   const page = pageOf(key);
   if (!page) return fail(404, "not_found", UNKNOWN_PAGE);
   const dir = picturesDir();
-  if (!dir) return fail(503, "uploads_not_set_up", UPLOADS_NOT_SET_UP);
-  const { screen, failure } = await readScreen(page);
+  if (!dir && mediaLibrary.storageProblem()) return fail(503, "uploads_not_set_up", UPLOADS_NOT_SET_UP);
+  const { screen, failure, pictureSizes } = await readScreen(page);
   if (failure) return failure;
 
   const field = pictureField(screen, fieldPath);
@@ -798,14 +816,18 @@ async function picture(key, fieldPath, file, actor) {
   if (!file || !file.buffer || !file.buffer.length) return fail(400, "file", "Please choose a picture to upload.");
 
   const originalName = field.value;
-  let original;
+  let original = pictureSizes?.[originalName];
+  const useLibrary = !mediaLibrary.storageProblem();
   try {
+    if (!original && dir) {
     if (!SHIPPED_PICTURE.test(originalName) || originalName.includes("..")) throw new Error("not a picture name");
     // Read into memory first: sharp opening the file itself keeps it locked on Windows.
     original = await sharp(await fs.readFile(path.join(dir, originalName))).metadata();
-    if (!original.width || !original.height) throw new Error("no size");
+    }
+    if (!original?.width || !original.height) throw new Error("no size");
   } catch {
-    return fail(409, "original_missing", `The original picture for this place (${originalName}) is not on the server, so the new one can't be shaped to fit it.`);
+    if (!useLibrary) return fail(409, "original_missing", `The original picture for this place (${originalName}) is not on the server, so the new one can't be shaped to fit it.`);
+    original = null;
   }
 
   const uploaded = text(file.originalname).replace(/^.*[\\/]/, "");
@@ -814,11 +836,14 @@ async function picture(key, fieldPath, file, actor) {
 
   let data;
   try {
-    const meta = await sharp(file.buffer).rotate().metadata();
+    if (file.buffer.length > IMAGE_MAX_BYTES) return fail(400, "file", "Choose a picture under 5 MB.");
+    const meta = await sharp(file.buffer, {limitInputPixels: 40_000_000}).rotate().metadata();
     // EXIF orientations 5-8 turn the picture a quarter: its width and height swap.
     const turned = Number(meta.orientation) >= 5;
     const width = turned ? meta.height : meta.width;
     const height = turned ? meta.width : meta.height;
+    if (!width || !height) throw new Error("Missing image dimensions");
+    original ??= { width, height };
     const minWidth = Math.ceil(original.width / 2);
     const minHeight = Math.ceil(original.height / 2);
     if (width < minWidth || height < minHeight) {
@@ -830,6 +855,11 @@ async function picture(key, fieldPath, file, actor) {
     return fail(400, "file", "That file is not a valid picture. Please upload a JPG, PNG or WEBP picture.");
   }
 
+  if (useLibrary) {
+    const stored = await mediaLibrary.upload({ originalname: "picture.webp", buffer: data }, { title: page.name + " · " + field.label }, actor);
+    if (stored.status !== "1") return stored;
+    return ok("The picture was uploaded. Save the draft to keep it.", "page_picture", { value: stored.data.url, url: stored.data.url, width: original.width, height: original.height });
+  }
   const hash = crypto.createHash("sha256").update(data).digest("hex").slice(0, 12);
   const value = `pages/${key.replace(/_/g, "-")}-${hash}.webp`;
   const folder = path.join(dir, "pages");
@@ -858,4 +888,6 @@ module.exports = {
   IMAGE_MAX_BYTES,
   DRAFT_MAX_BYTES,
   draftTooLarge,
+  readScreen,
+  pictureBase: () => baseUrl() ? `${baseUrl()}/media/app-images/` : null,
 };

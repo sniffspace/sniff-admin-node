@@ -18,7 +18,7 @@ const { wallText } = require("../../helpers/db-date.helper");
 const { withNamedLock } = require("../../helpers/lock.helper");
 const { affectedOf, insertIdOf } = require("./builder.versions");
 
-const LOCK = "builder_redirects";
+const { ADDRESS_LOCK: LOCK, REDIRECT_AT } = require("./builder.address");
 const BUSY = "Someone else is changing redirects right now. Please try again in a moment.";
 const NOT_FOUND = "That redirect can't be found.";
 const PAGE_MISSING = "That page can't be found. Choose another page.";
@@ -35,7 +35,7 @@ const SQL = Object.freeze({
   LIST_COUNT: `SELECT COUNT(*) AS total ${JOIN}`,
   BY_ID: `SELECT ${COLUMNS} ${JOIN} WHERE r.id = :id`,
   /* Through uq_page_redirect_from; its collation ignores case, as sniff-node's lookup does. */
-  BY_FROM: "SELECT id, deleted_date FROM dtm_page_redirect WHERE from_path = :from",
+  BY_FROM: REDIRECT_AT,
   /* Through uq_page_address: a page's main row, in the bin or not (a page in the bin keeps its address). */
   PAGE_AT: "SELECT entry_key, name FROM dtm_page WHERE page_address = :address",
   /* Through uq_page_main_entry. */

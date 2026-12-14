@@ -36,7 +36,7 @@ test("inventory: a list is one field with its entries, and nothing inside it is 
   const cards = listOf("value_section");
   assert.deepEqual(
     { path: cards.path, kind: cards.kind, label: cards.label, entry: cards.entry, of: cards.of, fixed: cards.fixed, min: cards.min, max: cards.max },
-    { path: CARDS, kind: "list", label: "Cards", entry: "Card", of: "object", fixed: false, min: 1, max: 24 }
+    { path: CARDS, kind: "list", label: "Cards", entry: "Card", of: "object", fixed: false, min: 0, max: null }
   );
   assert.deepEqual(cards.keys.map((k) => [k.key, k.kind, k.format, k.label, k.required]), [["title", "text", "text", "Title", true], ["body", "text", "html", "Text", true]]);
   assert.deepEqual(cards.value, [{ origin: 0, title: "Vision", body: "<p>To create parks.</p>" }, { origin: 1, title: "Mission", body: "<p>To connect dogs.</p>" }]);
@@ -100,11 +100,11 @@ test("check: an added, copied, moved and changed list is stored whole, HTML for 
   ]);
 });
 
-test("check: entries - none is refused, 24 fit, 25 do not; a fixed list keeps its entries in place", () => {
-  assert.equal(check([{ path: CARDS, value: [] }]).errors[CARDS], "Keep at least one card. To hide the cards, switch the section off instead.");
+test("check: an empty or extended card list fits and a fixed list keeps its entries in place", () => {
+  assert.deepEqual(check([{ path: CARDS, value: [] }]).errors,{});
   assert.equal(check([{ path: CARDS, value: "cards" }]).errors[CARDS], "Keep at least one card. To hide the cards, switch the section off instead.");
   assert.deepEqual(check([{ path: CARDS, value: Array.from({ length: 24 }, (_, i) => card(`Card ${i}`)) }]).errors, {});
-  assert.equal(check([{ path: CARDS, value: Array.from({ length: 25 }, (_, i) => card(`Card ${i}`)) }]).errors[CARDS], "There can be up to 24 cards.");
+  assert.deepEqual(check([{ path: CARDS, value: Array.from({ length: 25 }, (_, i) => card(`Card ${i}`)) }]).errors,{});
   assert.equal(check([{ path: CARDS, value: [card("A"), "nope"] }]).errors[`${CARDS}/1`], "Card 2 can't be read. Please open the page again.");
 
   const BROCHURE = "sections/brochure_download_section/data/cards";

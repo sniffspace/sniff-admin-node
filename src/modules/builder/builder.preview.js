@@ -91,7 +91,8 @@ async function create(entry, actor, { now = new Date() } = {}) {
   const expires = new Date(now.getTime() + TTL_MINUTES * 60 * 1000);
   await run(SQL.INSERT, { hash: hashOf(ticket), page: main.id, admin: Number(actor.id), expires: utc(expires), now: at });
   await record(actor, entry, "Builder preview link made", `a preview link working until ${expires.toISOString()} made`, { expires_at: expires.toISOString() });
-  return ok(`Preview link made. It works for ${TTL_MINUTES} minutes.`, "builder_preview", { ticket, expires_at: expires.toISOString(), minutes: TTL_MINUTES, app_url: appUrl(main.slug, ticket) });
+  const root = appBase(process.env.FRONTEND_BASE_URL);
+  return ok(`Preview link made. It works for ${TTL_MINUTES} minutes.`, "builder_preview", { ticket, expires_at: expires.toISOString(), minutes: TTL_MINUTES, app_url: appUrl(main.slug, ticket), preview_url: root ? `${root}/builder-preview#${ticket}` : null });
 }
 
 /**

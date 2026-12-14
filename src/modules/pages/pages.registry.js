@@ -31,6 +31,11 @@ const PAGES = Object.freeze(
     ["host_acknowledgement", "page/host-acknowledgement.json", "Host Acknowledgement", "Support and legal", "/host-acknowledgement"],
     ["delete_data", "page/delete-data.json", "Delete Data", "Support and legal", "/delete-data"],
     ["security_updates", "page/security-updates.json", "Security Updates", "Support and legal", "/security-updates"],
+    ["home", "page/home.json", "Home", "Site pages", "/"],
+    ["become_host", "page/become-a-host.json", "Become a Host", "Site pages", "/host-a-space"],
+    ["sitemap", "page/sitemap.json", "Sitemap", "Site pages", "/sitemap"],
+    ["subscription_success", "page/subscription-success.json", "Subscription confirmation", "Site pages", "/subscription-success"],
+    ["not_found", "page/not-found.json", "Page not found", "Site pages", "/not-found"],
   ].map(([key, file, name, group, path]) => Object.freeze({ key, file, name, group, path }))
 );
 

@@ -129,7 +129,7 @@ test("P2.2: numbers, choices and switches are held to their own values", () => {
 });
 
 test("P2.2: style and advanced settings take only token names and their own choices, never raw CSS", () => {
-  const good = node("heading", { text: "x" }, { style: { colour: "text.primary", spacing_top: { phone: "space.2", desktop: "space.6" } }, advanced: { anchor: "pricing", hide_on: ["phone"], show_to: "signed_in", label: "Prices", effect: "fade_in" } });
+  const good = node("heading", { text: "x" }, { style: { colour: "text.primary", spacing_top: { phone: "space.sm", desktop: "space.lg" } }, advanced: { anchor: "pricing", hide_on: ["phone"], show_to: "signed_in", label: "Prices", effect: "fade_in" } });
   assert.deepEqual(check(page(good)).errors, []);
   for (const style of [{ colour: "red; background:url(javascript:x)" }, { colour: "#ff0000" }, { position: "fixed" }, { colour: { watch: "x" } }, { colour: 5 }, "color:red"]) {
     assert.equal(check(page(node("heading", { text: "x" }, { style }))).ok, false, JSON.stringify(style));
@@ -202,4 +202,59 @@ test("P2.5: a Count block counts what the site can answer: spaces, reviews, dogs
     assert.equal(result.ok, false, of);
     assert.equal(first(result).path.endsWith(".props.of"), true, of);
   }
+});
+
+// Page builder P2.4 (10 December 2026): the old-app view's contract. The import keeps the screen's
+// original JSON and where each block came from in `old_app`, and each block it makes names its link
+// with `from`. sniff-node uses them only while `old_app` has the fingerprint the import recorded, so
+// the checker keeps both exactly as they are (it never cleans the original: it is today's file) and
+// refuses only what is not well formed.
+const OLD_APP = () => ({
+  screen: "about",
+  base: { screen: "about", sections: [{ id: "hero_section", enabled: true, data: { title: "About Us", note: "Kept <as> it was" } }] },
+  links: { s0: { at: "/sections/0", map: { "/text": "/data/title" } } },
+});
+
+test("P2.4: an imported page keeps its old_app and the link each block names, exactly as they are", () => {
+  const content = { sections: [node("section", {}, { from: "s0", blocks: [node("heading", { text: "About Us", level: 1 }, { from: "s0-title" })] })], old_app: OLD_APP() };
+  const result = check(content, "publish");
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.content, content);
+  assert.equal(JSON.stringify(result.content.old_app), JSON.stringify(OLD_APP()), "the original and its links are kept byte for byte");
+  assert.deepEqual(result.cleaned, []);
+  const without = page(node("heading", { text: "A new page" }));
+  assert.deepEqual(check(without).content, without, "a page made in the builder has neither");
+  assert.equal(Object.hasOwn(check(without).content, "old_app"), false);
+});
+
+test("P2.4: a link name or an old_app that is not well formed is refused, with the place named", () => {
+  for (const bad of [7, "", "x".repeat(65), "a b", "__proto__", "constructor", null, { at: "/sections/0" }]) {
+    const result = check({ sections: [node("section", {}, { from: bad })] });
+    assert.equal(result.ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.equal(first(result).code, "bad_from");
+    assert.equal(first(result).path, "sections[0].from");
+    assert.match(first(result).message, /^Section: its link to the old app's screen is not valid\.$/);
+  }
+  const variants = [
+    [],
+    "about",
+    null,
+    { ...OLD_APP(), screen: "About!" },
+    { ...OLD_APP(), screen: "x".repeat(101) },
+    { ...OLD_APP(), base: [] },
+    { ...OLD_APP(), links: [] },
+    { ...OLD_APP(), links: null },
+    { ...OLD_APP(), extra: 1 },
+    { screen: "about", base: {} },
+  ];
+  for (const bad of variants) {
+    const result = check({ sections: [node("section")], old_app: bad });
+    assert.equal(result.ok, false, `refused: ${JSON.stringify(bad).slice(0, 40)}`);
+    assert.deepEqual(codes(result), ["bad_old_app"]);
+    assert.equal(first(result).path, "old_app");
+    assert.equal(first(result).message, "The record of the old app's screen that this page keeps is not valid.");
+    assert.equal(result.content, null);
+  }
+  assert.deepEqual(codes(check({ sections: [], legacy: {} })), ["unknown_field"], "any other part of a page is still refused");
 });

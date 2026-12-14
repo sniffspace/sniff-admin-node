@@ -47,9 +47,10 @@ test("the fingerprint is pinned to the same two values sniff-node checks", () =>
   assert.equal(content.fingerprint(true), "b5bea41b6c623f7c");
 });
 
-test("the registry holds the 21 pages the owner chose: 10 content pages, 11 support and legal, no injury report", () => {
-  assert.equal(PAGES.length, 21);
-  assert.equal(new Set(PAGES.map((p) => p.key)).size, 21);
+test("the registry holds the 26 editable pages include five site pages and exclude the injury report", () => {
+  assert.equal(PAGES.length, 26);
+  assert.equal(PAGES.filter((p) => p.group === "Site pages").length, 5);
+  assert.equal(new Set(PAGES.map((p) => p.key)).size, 26);
   assert.equal(PAGES.filter((p) => p.group === "Content pages").length, 10);
   assert.equal(PAGES.filter((p) => p.group === "Support and legal").length, 11);
   // Owner, 8 Dec 2026: the Host and Guest Acknowledgement are two pages; the Dog Waiver shows the Guest
@@ -60,7 +61,7 @@ test("the registry holds the 21 pages the owner chose: 10 content pages, 11 supp
   assert.ok(!PAGES.some((p) => /injury/i.test(p.key + p.file + p.name)));
   for (const page of PAGES) {
     assert.match(page.file, /^(page|myaccount)\/[a-z0-9-]+\.json$/, page.key);
-    assert.match(page.path, /^\/[a-z0-9-]+$/, page.key);
+    assert.match(page.path, /^\/(?:[a-z0-9-]+)?$/, page.key);
     assert.ok(page.name.trim(), page.key);
   }
 });

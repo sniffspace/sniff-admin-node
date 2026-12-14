@@ -26,6 +26,7 @@ const PARAGRAPH_LISTS = Object.freeze({ body: ["Paragraphs", "Paragraph"] });
 /* Lists whose entries stay as many, and in the order, the app expects: "<section id>/<key>". */
 const FIXED_LISTS = new Set(["brochure_download_section/cards"]);
 const BLOCK_NAMES = Object.freeze({ heading: "Heading", paragraph: "Paragraph", bullets: "Bullet list", ordered_list: "Numbered list" });
+const { isLibraryPicture } = require("./pages.pictures");
 const MAX_ENTRIES = 24;
 const MAX_PARAGRAPHS = 20;
 const NO_UPLOAD = "That picture was not uploaded here. Please upload it again.";
@@ -64,6 +65,8 @@ function keySpecs(entries, sectionType) {
       specs.push({ key, kind: "icon", label: "Icon", required: true, options: [...new Set(present)] });
     } else if (key === "number" && present.every((value) => typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value)))) {
       specs.push({ key, kind: "number", label: "Number", required: true, as: typeof present[0] });
+    } else if (sectionType === "host_promo" && key === "route" && strings) {
+      specs.push({ key, kind: "link", label: "Page address", required, max: MAX_LINK });
     } else if (Object.prototype.hasOwnProperty.call(LINK_LABELS, key) && strings) {
       specs.push({ key, kind: "link", label: LINK_LABELS[key], required, max: MAX_LINK });
     } else if (Object.prototype.hasOwnProperty.call(PARAGRAPH_LISTS, key) && paragraphs && present.some(Array.isArray)) {
@@ -83,6 +86,9 @@ function keySpecs(entries, sectionType) {
       });
     }
   }
+  if (sectionType === "zigzag_section" && specs.some(spec=>spec.key==="image")) {
+    specs.push({key:"image_position",kind:"choice",label:"Image position",options:["auto","left","right"]});
+  }
   return specs;
 }
 
@@ -100,7 +106,8 @@ function editorEntry(entry, origin, keys) {
   for (const spec of keys) {
     const value = entry[spec.key];
     if (spec.kind === "number") continue;
-    if (spec.kind === "paragraphs") out[spec.key] = partsOf(value).map((part) => (spec.html ? part : pageHtml.fromText(part)));
+    if (spec.kind === "choice") out[spec.key] = spec.options.includes(value) ? value : (entry.reversed ? "left" : "right");
+    else if (spec.kind === "paragraphs") out[spec.key] = partsOf(value).map((part) => (spec.html ? part : pageHtml.fromText(part)));
     else if (spec.kind === "text" && spec.format === "html") out[spec.key] = spec.html ? String(value ?? "") : pageHtml.fromText(String(value ?? ""));
     else out[spec.key] = typeof value === "string" ? value : "";
   }
@@ -121,10 +128,13 @@ function describeList({ key, value, path, labelParts, sectionId, sectionType, tw
   if (key === "blocks" && value.every((entry) => isObject(entry) && typeof entry.type === "string")) {
     return { path, kind: "list", label: label("Text"), entry: "Block", of: "block", fixed: false, min: 1, max: blocks.MAX_BLOCKS, value: blocks.editorBlocks(value), ...lock };
   }
-  if (Object.prototype.hasOwnProperty.call(OBJECT_LISTS, key) && value.every(isObject)) {
+  const homeList = sectionId === 'hosting_safety_section' && key === 'items' ? ['Cards','Card']
+    : sectionId === 'host_cta_section' && key === 'benefits' ? ['Benefits','Benefit']
+    : sectionId === 'host_cta_section' && key === 'ctas' ? ['Buttons','Button'] : null;
+  if ((homeList || Object.prototype.hasOwnProperty.call(OBJECT_LISTS, key)) && value.every(isObject)) {
     const keys = keySpecs(value, sectionType);
     if (!keys.length) return null;
-    const [name, entry] = OBJECT_LISTS[key];
+    const [name, entry] = homeList || OBJECT_LISTS[key];
     return {
       path,
       kind: "list",
@@ -132,8 +142,8 @@ function describeList({ key, value, path, labelParts, sectionId, sectionType, tw
       entry,
       of: "object",
       fixed: FIXED_LISTS.has(`${sectionId}/${key}`),
-      min: 1,
-      max: MAX_ENTRIES,
+      min: (homeList || key === "cards" || (key === "rows" && sectionType === "zigzag_section")) && !FIXED_LISTS.has(`${sectionId}/${key}`) ? 0 : 1,
+      max: (homeList || key === "cards" || (key === "rows" && sectionType === "zigzag_section")) && !FIXED_LISTS.has(`${sectionId}/${key}`) ? null : MAX_ENTRIES,
       keys,
       value: value.map((entry, index) => editorEntry(entry, index, keys)),
       ...lock,
@@ -175,8 +185,8 @@ function checkList(field, entries, file, { pictureExists }) {
   const one = lower(field.entry);
   const many = lower(field.label.split(" · ").pop());
   const none = { value: [], text: [], cleaned: false, unchanged: false };
-  if (!Array.isArray(entries) || entries.length === 0) return { errors: { [path]: `Keep at least one ${one}. To hide the ${many}, switch the section off instead.` }, ...none };
-  if (entries.length > field.max) return { errors: { [path]: `There can be up to ${field.max} ${many}.` }, ...none };
+  if (!Array.isArray(entries) || entries.length < field.min) return { errors: { [path]: `Keep at least one ${one}. To hide the ${many}, switch the section off instead.` }, ...none };
+  if (field.max !== null && entries.length > field.max) return { errors: { [path]: `There can be up to ${field.max} ${many}.` }, ...none };
 
   const errors = {};
   let cleaned = false;
@@ -230,6 +240,11 @@ function checkList(field, entries, file, { pictureExists }) {
         // Not something the editor offers: kept exactly as the file's entry has it.
         html[key] = source[key];
         plain[key] = source[key];
+      } else if (spec.kind === "choice") {
+        const initial = source.image_position ?? (source.reversed ? "left" : "right");
+        const position = raw ?? initial;
+        if (!spec.options.includes(position)) errors[`${at}/${key}`] = "Choose Automatic, Left or Right.";
+        else {view[key]=position; if (position !== initial || source.image_position !== undefined) put(key,position,position,false);}
       } else if (spec.kind === "number") {
         const number = spec.as === "number" ? index + 1 : String(index + 1);
         html[key] = number;
@@ -271,8 +286,10 @@ function checkList(field, entries, file, { pictureExists }) {
           put(key, result.value, result.value, !result.value);
         }
       } else if (spec.kind === "link") {
-        const result = checkLink({ required: spec.required, max: spec.max, empty }, raw);
+        const address = key === "route" && raw === undefined ? source.route : raw;
+        const result = checkLink({ required: spec.required, max: spec.max, empty }, address);
         if (result.error) errors[`${at}/${key}`] = result.error;
+        else if (key === "route" && result.value && !result.value.startsWith("/")) errors[`${at}/${key}`] = "Enter a page address on this site starting with /.";
         else {
           view[key] = result.value;
           put(key, result.value, result.value, !result.value);
@@ -287,8 +304,8 @@ function checkList(field, entries, file, { pictureExists }) {
         const name = typeof raw === "string" ? raw.trim() : "";
         // A picture of this list (an entry copied from another keeps its picture), or one uploaded here.
         const fromList = shipped(key).has(name);
-        const uploaded = !spec.locked && UPLOADED_PICTURE.test(name) && pictureExists(name);
-        if (!name && !spec.required) {
+        const uploaded = !spec.locked && (UPLOADED_PICTURE.test(name) || isLibraryPicture(name)) && pictureExists(name);
+        if (!name && (!spec.required || (!spec.locked && raw === ""))) {
           view[key] = "";
           put(key, "", "", true);
         } else if (!fromList && !uploaded) errors[`${at}/${key}`] = spec.locked ? LOCKED : NO_UPLOAD;

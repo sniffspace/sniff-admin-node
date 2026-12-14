@@ -6,15 +6,33 @@ const versions = require("./builder.versions");
 const parts = require("./builder.parts");
 const preview = require("./builder.preview");
 const redirects = require("./builder.redirects");
-const { checkBlocks } = require("./builder.blocks");
+const library = require("./builder.library");
+const pages = require("./builder.pages");
+const media = require("./builder.media");
+const { checkBlocks, editorBlocks } = require("./builder.blocks");
 const { checkWords } = require("./builder.words");
 const { checkOptions } = require("./builder.config");
+const { appBase } = require("../pages/pages.preview");
 
 /* What each kind of entry holds (design section 9.2). */
 const CONTENT_TYPE = Object.freeze({ page: "blocks", shared_part: "blocks", saved_section: "blocks", template: "blocks", component: "definition", screen_words: "words" });
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
 const actor = (req) => ({ id: req.admin.id, user: req.adminUser });
+const createPage = async (req, res) => answer(res, await versions.createPage(req.validBody, actor(req)));
+const canvasParts = async (req, res) => response.success(res, "Page design fetched.", "builder_canvas", await require("./builder.canvas").resolve(req.validQuery.key, [...new Set((req.validQuery.saved || "").split(",").filter(Boolean))]));
+const menuDefaults = async (req, res) => {
+  const source = await require("../pages/pages.helper").readScreen({ key: "layout" });
+  if (source.failure) return answer(res, source.failure);
+  return response.success(res, "Site menus fetched.", "builder_menus", { notice: source.screen.top_bar ?? { enabled: false, text: "", link_text: "", url: "" }, site_header: require("./builder.navigation").menusOf(source.screen, "site_header"), site_footer: require("./builder.navigation").menusOf(source.screen, "site_footer") });
+};
+const blockCatalogue = (_req, res) => response.success(res, "Block settings fetched.", "builder_blocks", editorBlocks);
+const layoutTemplates = (_req, res) => response.success(res, "Page templates fetched.", "builder_templates", require("./builder.templates").catalogue);
+const styleCatalogue = (_req, res) => response.success(res, "Style options fetched.", "builder_styles", require("./builder.styles"));
+const pageList = async (req, res) => {
+  const paging = parseListQuery(req.validQuery, { sortable: Object.keys(pages.SORTS), defaultSort: "name", defaultOrder: "asc" });
+  return response.list(res, "Pages", "builder_pages", await pages.list(req.validQuery, paging));
+};
 /**
  * The 400 answer for blocks that did not pass, with every problem and its place.
  *
@@ -35,7 +53,7 @@ const wordsRefused = (checked) => ({ ...blocksRefused(checked), type: "words_inv
  * @param {{kind: string}} entry - The entry.
  * @returns {{savedSections: boolean}} The option for checkBlocks().
  */
-const placing = (entry) => ({ savedSections: entry.kind === "page" || entry.kind === "template" });
+const placing = (entry) => ({ savedSections: entry.kind === "page" || entry.kind === "template", sitePart: entry.kind === "shared_part" && require("./builder.navigation").partKeys.has(entry.key) ? entry.key : null });
 /**
  * What publish and schedule run on the stored draft: the full check, required fields included.
  * Blocks and a screen's words (P2.3c) are checked here; a component's definition gets its own check
@@ -72,7 +90,15 @@ const entryOf = (req) => {
 };
 
 // GET /:kind/:key
-const open = async (req, res) => answer(res, await versions.open(entryOf(req), actor(req)));
+const open = async (req, res) => {
+  const result = await versions.open(entryOf(req), actor(req));
+  const sitePart = placing(entryOf(req)).sitePart;
+  if (result.status === "1" && result.data?.content_type === "blocks" && (req.validParams.kind === "page" || sitePart)) {
+    const root = appBase(process.env.FRONTEND_BASE_URL);
+    return answer(res, { ...result, data: { ...result.data, picture_base: require("../pages/pages.helper").pictureBase(), public_url: root && result.data.address ? root + result.data.address : null, editor_frame_url: root ? `${root}/builder-preview?page_frame=1` : null } });
+  }
+  return answer(res, result);
+};
 // GET /:kind/:key/versions
 const history = async (req, res) => {
   const { page, perPage } = parseListQuery(req.validQuery);
@@ -169,4 +195,29 @@ const redirectChange = async (req, res) => answer(res, await redirects.change(re
 const redirectBin = async (req, res) => answer(res, await redirects.bin(req.validParams.id, actor(req)));
 const redirectRestore = async (req, res) => answer(res, await redirects.restore(req.validParams.id, actor(req)));
 
-module.exports = { redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };
+/* P2.1f: the library of components, templates and Saved sections. */
+const libraryList = async (req, res) => {
+  const paging = parseListQuery(req.validQuery, { sortable: Object.keys(library.SORTS), defaultSort: "name", defaultOrder: "asc" });
+  return response.list(res, "Library", "builder_library", await library.list(req.validParams.kind, req.validQuery, paging));
+};
+const libraryOne = async (req, res) => answer(res, await library.one(req.validParams.kind, req.validParams.key));
+const libraryAdd = async (req, res) => answer(res, await library.add(req.validParams.kind, req.validBody, actor(req)));
+const libraryChange = async (req, res) => answer(res, await library.change(req.validParams.kind, req.validParams.key, req.validBody, actor(req)));
+const libraryUsed = async (req, res) => answer(res, await library.whereUsed(req.validParams.kind, req.validParams.key));
+const libraryBin = async (req, res) => answer(res, await library.bin(req.validParams.kind, req.validParams.key, actor(req)));
+const libraryRestore = async (req, res) => answer(res, await library.restore(req.validParams.kind, req.validParams.key, actor(req)));
+
+/* P2.1g: the media library - pictures and PDFs for pages, files in S3 (builder.media.js). */
+const mediaList = async (req, res) => {
+  const paging = parseListQuery(req.validQuery, { sortable: Object.keys(media.SORTS), defaultSort: "uploaded_date", defaultOrder: "desc" });
+  return response.list(res, "Media library", "builder_media_library", await media.list(req.validQuery, paging));
+};
+const mediaOne = async (req, res) => answer(res, await media.one(req.validParams.id));
+const mediaUpload = async (req, res) => answer(res, await media.upload(req.file, req.validBody, actor(req)));
+const mediaChange = async (req, res) => answer(res, await media.change(req.validParams.id, req.validBody, actor(req)));
+const mediaUsed = async (req, res) => answer(res, await media.whereUsed(req.validParams.id));
+const mediaHide = async (req, res) => answer(res, await media.hide(req.validParams.id, actor(req)));
+const mediaShow = async (req, res) => answer(res, await media.show(req.validParams.id, actor(req)));
+
+const setPageBin=async(req,res)=>answer(res,await versions.setPageBin(req.validParams.key,req.validBody,actor(req)));
+module.exports = { setPageBin,canvasParts, menuDefaults, blockCatalogue, styleCatalogue, layoutTemplates, pageList, createPage, mediaList, mediaOne, mediaUpload, mediaChange, mediaUsed, mediaHide, mediaShow, libraryList, libraryOne, libraryAdd, libraryChange, libraryUsed, libraryBin, libraryRestore, redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };
