@@ -43,6 +43,7 @@ const bookings = require("../modules/bookings/bookings.routes");
 router.use("/bookings", bookings);
 const finance = require("../modules/finance/finance.routes");
 router.use("/payouts", finance.payoutsRouter);
+router.use("/transactions/provider-bookings", require("../modules/finance/provider-bookings.routes"));
 router.use("/transactions", finance.transactionsRouter);
 /* SniffBank (guest wallets, the banking explorer, admin credit / transfer) is switched off for now - owner,
    26 Nov 2026: "sniffbank wala ... remove krdo as off now". Its code stays in modules/finance; this one line

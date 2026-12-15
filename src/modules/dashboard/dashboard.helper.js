@@ -3,6 +3,7 @@
 const queries = require("./dashboard.queries");
 const { siteNow } = require("../../helpers/clock.helper");
 const { positiveInt } = require("../../config/env");
+const providerSync = require('../finance/finance.provider-sync');
 
 /* ---------------- calendar days (no time zone involved once we have "today") ---------------- */
 
@@ -20,7 +21,7 @@ const addMonths = (key, months) => {
 /** The site's (Sydney) calendar day. Exported as a property so tests can pin "today". */
 const clock = { today: () => siteNow().slice(0, 10) };
 
-const PERIODS = Object.freeze(["this_month", "last_month", "last_30_days", "this_year", "custom"]);
+const PERIODS = Object.freeze(["last_7_days", "this_month", "last_month", "last_30_days", "this_quarter", "this_year", "custom"]);
 const MAX_CUSTOM_DAYS = 3 * 366;
 
 /**
@@ -33,9 +34,14 @@ const resolvePeriod = ({ period = "this_month", from, to }, today = clock.today(
       const end = monthStart(today);
       return { period, from: start, to: end, toInclusive: addDays(end, -1) };
     }
+    case "last_7_days":
     case "last_30_days": {
       const end = addDays(today, 1);
-      return { period, from: addDays(end, -30), to: end, toInclusive: today };
+      return { period, from: addDays(end, period === 'last_7_days' ? -7 : -30), to: end, toInclusive: today };
+    }
+    case "this_quarter": {
+      const elapsedMonths = (Number(today.slice(5, 7)) - 1) % 3;
+      return { period, from: addMonths(today, -elapsedMonths), to: addDays(today, 1), toInclusive: today };
     }
     case "this_year": {
       const start = `${today.slice(0, 4)}-01-01`;
@@ -56,15 +62,16 @@ const resolvePeriod = ({ period = "this_month", from, to }, today = clock.today(
  *   this month (1st..today)  -> the same days of last month (clamped to its length)
  *   last month               -> the month before it
  *   this year (1 Jan..today) -> last year's 1 Jan..same date
- *   last 30 days / custom    -> the same number of days immediately before
+ *   this quarter             -> the same number of days, capped at the previous quarter's end
+ *   last 7 or 30 days/custom -> the same number of days immediately before
  */
 const previousPeriod = ({ period, from, to }) => {
-  if (period === "this_month" || period === "last_month") {
-    const prevStart = addMonths(from, -1);
+  if (period === "this_month" || period === "last_month" || period === "this_quarter") {
+    const prevStart = addMonths(from, period === 'this_quarter' ? -3 : -1);
     if (period === "last_month") return { from: prevStart, to: from };
     const length = daysBetween(from, to);
-    const prevMonthDays = daysBetween(prevStart, from);
-    return { from: prevStart, to: addDays(prevStart, Math.min(length, prevMonthDays)) };
+    const availableDays = daysBetween(prevStart, from);
+    return { from: prevStart, to: addDays(prevStart, Math.min(length, availableDays)) };
   }
   if (period === "this_year") {
     const prevStart = `${Number(from.slice(0, 4)) - 1}-01-01`;
@@ -97,20 +104,37 @@ const cacheSeconds = () => positiveInt(process.env.DASHBOARD_CACHE_SECONDS, 120)
 const MIN_REFRESH_SECONDS = 10;
 const cache = new Map(); // key -> { at, value }
 const pending = new Map(); // key -> Promise
+const running = { summary: 0, income: 0 };
+const MAX_DISTINCT_REPORTS = 2;
 
-const cached = async (key, compute, { refresh = false } = {}) => {
+/**
+ * Shares identical reads before admitting a new calculation to the database.
+ *
+ * @param {string} key - A key including all filters and permissions that affect this answer.
+ * @param {Function} compute - The bounded read to run on a cache miss.
+ * @param {object} options - Refresh intent and optional report family.
+ * @returns {Promise<object|null>} The answer, or null when the report family is at capacity.
+ */
+const cached = async (key, compute, { refresh = false, lane } = {}) => {
   const hit = cache.get(key);
   const age = hit ? (Date.now() - hit.at) / 1000 : Infinity;
   /* A refresh is honoured only for data older than 10 s, so a button held down cannot hammer the database. */
   if (hit && age < cacheSeconds() && !(refresh && age >= MIN_REFRESH_SECONDS)) return { ...hit.value, cached: true };
   if (pending.has(key)) return { ...(await pending.get(key)), cached: true };
-  const work = compute()
+  if (lane && running[lane] >= MAX_DISTINCT_REPORTS) return null;
+  if (lane) running[lane]++;
+  const work = Promise.resolve().then(compute)
     .then((value) => {
-      cache.set(key, { at: Date.now(), value });
+      // A new state selection cannot renew the lifetime of a national total it reuses.
+      const at = value.generated_at ? Date.parse(value.generated_at) : Date.now();
+      cache.set(key, { at, value });
       if (cache.size > 200) cache.delete(cache.keys().next().value);
       return value;
     })
-    .finally(() => pending.delete(key));
+    .finally(() => {
+      pending.delete(key);
+      if (lane) running[lane]--;
+    });
   pending.set(key, work);
   return { ...(await work), cached: false };
 };
@@ -158,34 +182,91 @@ function distribution(total, parts) {
 }
 
 const filterOptions = {
-  periods: [{ value: 'this_month', label: 'This month' }, { value: 'last_month', label: 'Last month' },
-    { value: 'last_30_days', label: 'Last 30 days' }, { value: 'this_year', label: 'This year' }, { value: 'custom', label: 'Custom dates' }],
+  periods: [{ value: 'last_7_days', label: 'Last 7 days' }, { value: 'this_month', label: 'This month' },
+    { value: 'last_month', label: 'Last month' }, { value: 'last_30_days', label: 'Last 30 days' },
+    { value: 'this_quarter', label: 'This quarter' }, { value: 'this_year', label: 'This year' }, { value: 'custom', label: 'Custom dates' }],
   states: Object.entries(STATES).map(([value, names]) => ({
     value, label: names[1].replace(/\b\w/g, char => char.toUpperCase()),
   })),
 };
 
-const summary = async ({ period, from, to, state, refresh }) => {
+const METHODS = new Map([['0', 'PayPal'], ['1', 'Stripe'], ['2', 'Wallet'], ['3', 'Nothing to pay']]);
+const STATUS = new Map([['1', 'Confirmed'], ['3', 'Cancelled'], ['4', 'Completed']]);
+
+/**
+ * Presents only the booking information needed for the five-row dashboard table.
+ *
+ * @param {object} row - A booking and its listing's public state.
+ * @returns {object} The booking reference, space, charge, payment method and status.
+ */
+function recentBooking(row) {
+  return {
+    id: Number(row.id), reference: String(row.booking_id || row.id).replace(/^#/, ''),
+    space: row.space || (row.space_id ? 'Space #' + row.space_id : 'Not recorded'),
+    state: stateCodes.get(normal(row.state)) || String(row.state || '').trim(),
+    amount_cents: Number(row.amount_cents), via: METHODS.get(String(row.payment_method)) || 'Not recorded',
+    status: STATUS.get(String(row.booking_status)) || 'Unknown status',
+  };
+}
+
+/**
+ * Retrieves the dashboard without sharing permission-dependent results between roles.
+ *
+ * @param {object} filters - Validated filters and the authenticated admin's permissions.
+ * @returns {Promise<object>} The server-calculated summary with any unavailable tiles marked.
+ */
+const summary = async ({ period, from, to, state, refresh, overview = false, permissions = [] }) => {
   const today = clock.today();
   const range = resolvePeriod({ period, from, to }, today);
   const before = previousPeriod(range);
   const stateSpellings = state ? STATES[state] : null;
   const monthEnd = addDays(addMonths(today, 1), -1);
 
-  const key = JSON.stringify({ k: "summary", today, ...range, state: state || null });
+  const finance = overview && permissions.includes('finance.view');
+  const bookingAccess = overview && permissions.includes('bookings.view');
+  const revision = finance ? providerSync.revision() : 0;
+  const key = JSON.stringify({ k: "summary", today, ...range, state: state || null, overview, finance, bookingAccess, revision });
   return cached(
     key,
     async () => {
       const errors = {};
-      const [customers, dogs, spaces, bookings, current, previous, topSpaces] = await Promise.all([
-        tile("customers", () => queries.customers({ from: range.from, to: range.to }), errors),
-        tile("dogs", () => queries.dogs({ today, monthEnd }), errors),
-        tile("spaces", () => queries.spaces({ stateSpellings }), errors),
-        tile("bookings", () => queries.bookings({ today, from: range.from, to: range.to, stateSpellings }), errors),
-        tile("money", () => queries.money({ from: range.from, to: range.to, stateSpellings }), errors),
+      const selected = { from: range.from, to: range.to, stateSpellings };
+      const overdueDays = positiveInt(process.env.DOG_SUSPEND_OVERDUE_DAYS, 1);
+      const due = overview ? { suspendFrom: addDays(today, -overdueDays), suspendTo: addDays(monthEnd, 1 - overdueDays) } : {};
+      let generatedAt = new Date().toISOString();
+      /**
+       * Shares a count across filters that cannot change its result.
+       *
+       * @param {string} name - The tile name for errors and cache separation.
+       * @param {Array} scope - Only the filters used by this tile's SQL.
+       * @param {Function} read - A permission-checked aggregate read.
+       * @returns {Promise<unknown>} The aggregate, or null if unavailable.
+       */
+      const shared = (name, scope, read) => tile(name, async () => {
+        if (!overview) return read();
+        const key = JSON.stringify(['overview', today, name, ...scope]);
+        const part = await cached(key, async () => ({ generated_at: new Date().toISOString(), data: await read() }), { refresh });
+        if (part.generated_at < generatedAt) generatedAt = part.generated_at;
+        return part.data;
+      }, errors);
+      const [customerStats, dogStats, spaces, bookings, money, previous, topSpaces, bank, missing, recent] = await Promise.all([
+        shared('customers', [range.from, range.to, before.to], () => queries.customers({ from: range.from, to: range.to, ...(overview ? { previousTo: before.to } : {}) })),
+        shared('dogs', [overdueDays], () => queries.dogs({ today, monthEnd, ...due })),
+        shared('spaces', [state], () => queries.spaces({ stateSpellings })),
+        overview ? null : tile("bookings", () => queries.bookings({ today, ...selected }), errors),
+        tile("money", () => queries.money({ ...selected, includeFlow: finance }), errors),
         tile("money_previous", () => queries.money({ from: before.from, to: before.to, stateSpellings }), errors),
-        tile("top_spaces", () => queries.topSpaces({ from: range.from, to: range.to, stateSpellings }), errors),
+        overview ? null : tile("top_spaces", () => queries.topSpaces(selected), errors),
+        finance ? shared('bank', [range.from, range.to], () => queries.bank({ from: range.from, to: range.toInclusive }, today)) : null,
+        finance ? shared('missing_bank_hosts', [], () => queries.missingBankHosts(today)) : null,
+        bookingAccess ? tile('recent_bookings', () => queries.recentBookings(selected), errors) : null,
       ]);
+      const { registered, previous: priorRegistered, ...customerCounts } = customerStats || {};
+      const { suspension_due, ...dogCounts } = dogStats || {};
+      const { flow, ...figures } = money || {};
+      const customers = customerStats && customerCounts;
+      const dogs = dogStats && dogCounts;
+      const current = money && figures;
       const outcomes = bookings && [
         { key: 'upcoming', label: 'Upcoming', count: bookings.upcoming_in_period },
         { key: 'completed', label: 'Completed', count: bookings.completed_in_period },
@@ -195,7 +276,15 @@ const summary = async ({ period, from, to, state, refresh }) => {
       return {
         filters: { period: range.period, from: range.from, to: range.toInclusive, state: state || null },
         filter_options: filterOptions,
-        charts: {
+        ...(overview ? { overview: {
+          users_change: customers ? percentageChange(registered, priorRegistered) : null,
+          bookings_change: current && previous ? percentageChange(current.bookings, previous.bookings) : null,
+          suspension_due: suspension_due ?? null,
+          missing_bank_hosts: missing, bank,
+          flow: flow ? { ...current, ...flow } : null,
+          recent_bookings: recent && recent.map(recentBooking),
+        } } : {}),
+        charts: overview ? null : {
           customers: customers && distribution(customers.total, [
             ['verified', 'Verified', customers.verified], ['unverified', 'Not verified', customers.unverified],
           ]),
@@ -216,43 +305,54 @@ const summary = async ({ period, from, to, state, refresh }) => {
         booking_outcomes: outcomes && { total, rows: outcomes.map(item => ({ ...item, percent: total ? Math.round(item.count * 1000 / total) / 10 : 0 })) },
         compared_with: { from: before.from, to: addDays(before.to, -1) },
         today,
-        generated_at: new Date().toISOString(),
+        generated_at: generatedAt,
         tiles: { customers, dogs, spaces, bookings, money: current === null ? null : { current, previous, comparison: previous && { commission: percentageChange(current.commission_cents, previous.commission_cents), sales: percentageChange(current.sales_cents, previous.sales_cents) } } },
         errors,
       };
     },
-    { refresh },
+    { refresh, lane: 'summary' },
   );
 };
 
 /** Delivers the booked money and its monthly breakdown within one effective date and state scope. */
 const nValue = value => Number(value ?? 0);
-const income = async ({ year, period, from, to, state, refresh }) => {
+const income = async ({ year, period, from, to, state, refresh, overview = false }) => {
   const today = clock.today();
   const wanted = year || Number(today.slice(0, 4));
   const range = period ? resolvePeriod({ period, from, to }, today) : {
     from: `${wanted}-01-01`, to: `${wanted + 1}-01-01`, toInclusive: `${wanted}-12-31`,
   };
   const stateSpellings = state ? STATES[state] : null;
-  const key = JSON.stringify({ k: "income", period, range, state: state || null, today });
+  const key = JSON.stringify({ k: "income", period, range, state: state || null, today, overview });
   return cached(key, async () => {
       const [rows, years] = await Promise.all([
-        queries.incomeByMonth({ from: range.from, to: range.to, stateSpellings }), queries.incomeYears(),
+        queries.incomeByMonth({ from: range.from, to: range.to, stateSpellings, overview }), overview ? null : queries.incomeYears(),
       ]);
       const rowKey = (y, m) => String(y) + '-' + String(m).padStart(2, '0');
       const byMonth = new Map(rows.map(row => [rowKey(row.year || wanted, row.month), row]));
       const months = [], monthDates = [];
       for (let date = monthStart(range.from); date < range.to; date = addMonths(date, 1)) {
         const r = byMonth.get(date.slice(0, 7));
-        months.push({ month: Number(date.slice(5, 7)), bookings: nValue(r?.bookings), commission_cents: nValue(r?.commission_cents), sales_cents: nValue(r?.sales_cents) });
+        months.push({ month: Number(date.slice(5, 7)), bookings: nValue(r?.bookings), commission_cents: nValue(r?.commission_cents),
+          sales_cents: nValue(r?.sales_cents), ...(overview ? { processing_cents: nValue(r?.processing_cents) } : {}) });
         monthDates.push(date);
       }
       const totals = months.reduce(
         (acc, m) => ({ bookings: acc.bookings + m.bookings, commission_cents: acc.commission_cents + m.commission_cents, sales_cents: acc.sales_cents + m.sales_cents }),
         { bookings: 0, commission_cents: 0, sales_cents: 0 },
       );
-      const peak = Math.max(...months.map(row => row.bookings));
+      if (overview) totals.processing_cents = months.reduce((sum, month) => sum + month.processing_cents, 0);
       const dateLabel = new Intl.DateTimeFormat("en-AU", { month: "short", ...(range.from.slice(0, 4) !== range.toInclusive.slice(0, 4) ? { year: "numeric" } : {}), timeZone: "UTC" });
+      const common = {
+        filters: { from: range.from, to: range.toInclusive, state: state || null },
+        scope_label: period ? [range.from, range.toInclusive].map(key => key.split("-").reverse().join("/")).join(" – ") : String(wanted),
+        year: wanted, state: state || null, totals, generated_at: new Date().toISOString(),
+      };
+      if (overview) {
+        const chart_months = months.map((row, index) => ({ ...row, label: dateLabel.format(toDate(monthDates[index])) }));
+        return { ...common, chart_months };
+      }
+      const peak = Math.max(...months.map(row => row.bookings));
       const bookingTrend = months.map((row, index) => ({
         label: dateLabel.format(toDate(monthDates[index])),
         count: row.bookings,
@@ -267,11 +367,10 @@ const income = async ({ year, period, from, to, state, refresh }) => {
       const firstYear = Math.min(years.first ?? currentYear, currentYear, wanted);
       const lastYear = Math.max(years.last ?? currentYear, currentYear, wanted);
       const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => lastYear - i);
-      return { filters: { from: range.from, to: range.toInclusive, state: state || null }, filter_options: filterOptions,
-        scope_label: period ? [range.from, range.toInclusive].map(key => key.split("-").reverse().join("/")).join(" – ") : String(wanted),
-        chart_months: chartMonths, year_options: yearOptions, year: wanted, state: state || null, years, months, totals, booking_trend: bookingTrend, generated_at: new Date().toISOString() };
+      return { ...common, filter_options: filterOptions, chart_months: chartMonths, year_options: yearOptions,
+        years, months, booking_trend: bookingTrend };
     },
-    { refresh },
+    { refresh, lane: 'income' },
   );
 };
 

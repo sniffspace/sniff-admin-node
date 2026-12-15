@@ -79,7 +79,18 @@ const BLOCKS = Object.freeze({
   show_more: block("Show more", { label: text(80, "the label"), less_label: text(80, "the label when open") }, true),
   spaces_list: listOf("Spaces list"),
   reviews_list: listOf("Reviews list"),
-  news_list: listOf("News list"),
+  home_feed: block("Live homepage section", {
+    source: choice(["Latest spaces", "Locations", "Activities", "Statistics", "Testimonials", "FAQs"], "content source", { required: true }),
+    title: text(300, "the heading"), show_title: bool("show the heading"),
+    subtitle: text(300, "the introduction"), show_subtitle: bool("show the introduction"),
+    cta_label: text(80, "the spaces button"), show_cta: bool("show the spaces button"),
+    guest_label: text(80, "the guest tab"), host_label: text(80, "the host tab"),
+  }),
+  news_list: block("Blog articles", {
+    title: text(300, "the heading"), cta_label: text(80, "the articles button"),
+    show_title: bool("show the heading"), show_cta: bool("show the articles button"),
+    limit: int(1, 24, "how many to show"),
+  }),
   page_list: listOf("Page list"),
   // P2.5: the same list sniff-node answers (builderData.service.js COUNTS); dogs and completed bookings are the homepage's numbers.
   count: block("Count", { of: choice(["spaces", "reviews", "dogs", "completed_bookings", "hosts", "guests"], "what to count", { required: true }), label: text(150, "the label") }),
@@ -330,7 +341,7 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
     add("", "not_a_page", "A page must hold a list of sections.");
     return { ok: false, content: null, cleaned, errors, more };
   }
-  for (const key of Object.keys(content)) if (key !== "sections" && key !== "old_app" && !(key === "navigation" && sitePart) && !(["notice", "brand"].includes(key) && sitePart === "site_header") && !(["social", "phone_menus"].includes(key) && sitePart === "site_footer")) add(key, "unknown_field", `A page has no part called "${String(key).slice(0, 40)}".`);
+  for (const key of Object.keys(content)) if (key !== "sections" && key !== "old_app" && !(key === "navigation" && sitePart) && !(["notice", "brand"].includes(key) && sitePart === "site_header") && !(["social", "phone_menus", "footer_settings"].includes(key) && sitePart === "site_footer")) add(key, "unknown_field", `A page has no part called "${String(key).slice(0, 40)}".`);
   if (Object.hasOwn(content, "navigation")) {
     const path = require("./builder.navigation").menuProblem(content.navigation, sitePart, publishing);
     if (path) add(path, "invalid_menu", "Check the menu label and destination. Use a site path or a full web address.");
@@ -338,6 +349,10 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
   if (Object.hasOwn(content, "notice") && sitePart === "site_header") {
     const path = require("./builder.navigation").noticeProblem(content.notice, publishing);
     if (path) add(path, "invalid_notice", "Check the announcement text. A linked phrase must appear in the announcement and have a site path or secure web address.");
+  }
+  if (sitePart === "site_footer" && Object.hasOwn(content, "footer_settings")) {
+    const path = require("./builder.navigation").footerProblem(content.footer_settings, publishing);
+    if (path) add(path, "invalid_footer", "Check the footer text, support note and secure web addresses. Only {year} is available in the copyright text.");
   }
   if (sitePart === "site_footer" && Object.hasOwn(content, "phone_menus") && typeof content.phone_menus !== "boolean") {
     add("phone_menus", "invalid_boolean", "Choose whether footer menus appear on phones.");
@@ -358,11 +373,11 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
   // One more problem than the list holds is enough to say there are more.
   if (full() && sections.length < content.sections.length) more = true;
   const ok = errors.length === 0;
-  return { ok, content: ok ? { sections, ...(hasOldApp ? { old_app: content.old_app } : {}), ...(content.navigation ? { navigation: content.navigation } : {}), ...(content.notice ? { notice: content.notice } : {}), ...(content.brand ? { brand: content.brand } : {}), ...(content.social ? { social: content.social } : {}), ...(Object.hasOwn(content, "phone_menus") ? { phone_menus: content.phone_menus } : {}) } : null, cleaned, errors, more };
+  return { ok, content: ok ? { sections, ...(hasOldApp ? { old_app: content.old_app } : {}), ...(content.navigation ? { navigation: content.navigation } : {}), ...(content.notice ? { notice: content.notice } : {}), ...(content.brand ? { brand: content.brand } : {}), ...(content.social ? { social: content.social } : {}), ...(content.footer_settings ? { footer_settings: content.footer_settings } : {}), ...(Object.hasOwn(content, "phone_menus") ? { phone_menus: content.phone_menus } : {}) } : null, cleaned, errors, more };
 }
 
 // Only offer block versions the visitor renderer draws. Stored pages can still contain newer blocks.
-const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote table tabs accordion gallery carousel show_more count saved_section".split(" ");
+const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote table tabs accordion gallery carousel show_more count home_feed news_list saved_section".split(" ");
 const editorBlocks = Object.fromEntries(EDITABLE_TYPES.map((type) => [type, BLOCKS[type]]));
 
 module.exports = { BLOCKS, editorBlocks, MAX_ERRORS, checkBlocks, safeLink };

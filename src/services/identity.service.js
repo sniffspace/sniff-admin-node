@@ -1,7 +1,6 @@
 // A person's real email, mobile, surname and gender, and their bank details, read and written
-// through the SniffSpace encryption service's API - exactly the calls old myAdmin makes (owner,
-// 26 Nov 2026: "jesa old me data aata tha encryption ka wese hi ... laravel ka db connect nahi
-// hoga"). Node no longer connects to Laravel's database and holds no AES key.
+// through the SniffSpace encryption service's API using the same calls as myAdmin.
+// As agreed on 26 November 2026, Node never connects to Laravel's database or holds an AES key.
 //
 //   read    getUserData        one person at a time, with the access-code token of the signed-in
 //                              admin's OWN session (identity-access.service): without a code
@@ -19,6 +18,7 @@
 const laravel = require("./laravel.service");
 const { createHash } = require("node:crypto");
 const { normaliseSearch } = require("../helpers/pagination.helper");
+const { select: timedSelect, boundedInt } = require("../modules/logs/logs.queries");
 const access = require("./identity-access.service");
 const requestContext = require("../helpers/request-context.helper");
 
@@ -231,9 +231,10 @@ const searchVariants = (text) => {
  * Matches every name fragment against the same customer. Only IDs leave this lookup.
  *
  * @param {string} term - Whitespace-normalised search.
+ * @param {boolean} bounded - Apply the reporting deadline to this lookup.
  * @returns {Promise<object>} Matching customer IDs and private search availability.
  */
-async function searchNames(term) {
+async function searchNames(term, bounded) {
   const words = [...new Set(term.toLowerCase().split(" "))];
   const bindings = {};
   let unavailable = false;
@@ -255,7 +256,9 @@ async function searchNames(term) {
     return "(" + options.join(" OR ") + ")";
   }));
   const { sequelize } = require("../bootstrap/database");
-  const [rows] = await sequelize.query("SELECT u.id FROM dtm_user u WHERE " + clauses.join(" AND "), { replacements: bindings });
+  const body = "u.id FROM dtm_user u WHERE " + clauses.join(" AND ");
+  const sql = bounded ? timedSelect(body, boundedInt(process.env.LIST_QUERY_TIMEOUT_MS, 750, 750)) : "SELECT " + body;
+  const [rows] = await sequelize.query(sql, { replacements: bindings });
   return { ok: true, ids: ids(rows.map(row => row.id)), more: false, ...(unavailable || !available() ? { partial: true } : {}) };
 }
 
@@ -345,10 +348,13 @@ const identity = {
   },
 
   /**
-   * Ids whose WHOLE email, mobile or surname is the text - myAdmin's own search (no code needed).
+   * Finds exact contact matches or every name fragment without exposing anyone's contact details.
+   *
+   * @param {string} text - The search text.
+   * @param {{names?: boolean, bounded?: boolean}} [options] - Multi-word matching and the reporting deadline.
    * @returns {Promise<{ok: true, ids: number[], more: false} | {ok: false, reason: string}>}
    */
-  async search(text, { names = false } = {}) {
+  async search(text, { names = false, bounded = false } = {}) {
     const input = String(text || "").trim().replace(/\s+/g, " ");
     const normal = names ? normaliseSearch(input) : input;
     const byName = names && normal.length >= 2 && normal.length <= 100 && /\p{L}/u.test(normal);
@@ -359,9 +365,9 @@ const identity = {
     /* Every list request with a search asks this before any SQL runs, and the SAME term is
        asked again on each page, sort and filter change of that search. The answer is cached
        briefly and one term is only in flight once, so paging a search costs no extra calls. */
-    const key = byName ? "name:" + term.toLowerCase() : "exact:" + term;
+    const key = byName ? (bounded ? "bounded-name:" : "name:") + term.toLowerCase() : "exact:" + term;
     return cachedSearch(key, async () => {
-      if (byName) return searchNames(term);
+      if (byName) return searchNames(term, bounded);
       const answers = await Promise.all(searchVariants(term).map((variant) => laravel.searchUsers(variant)));
       const failed = answers.find((r) => !r.ok);
       if (failed) return { ok: false, reason: failed.reason };

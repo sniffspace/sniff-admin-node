@@ -10,7 +10,7 @@ for (const name of ['bookings', 'customers', 'spaces', 'reviews']) {
     const extra = name === 'bookings' ? { all_count: 31, status_tabs: [{ key: 'upcoming', label: 'Upcoming bookings', count: 26 }] } : {};
     t.mock.method(helper, 'list', async () => ({ rows: [{ id: 18 }], total: 26, page: 2, perPage: 25, ...extra }));
     const res = { status() { return this; }, json(body) { return body; } };
-    const body = await controller.list({ validQuery: { page: 2, per_page: 25 } }, res);
+    const body = await controller.list({ admin: { permissions: [name + '.view'] }, validQuery: { page: 2, per_page: 25 } }, res);
     assert.equal(body.data.pagination?.summary, 'Showing 26–26 of 26');
     if (name === 'bookings') {
       assert.equal(body.data.all_count, extra.all_count);

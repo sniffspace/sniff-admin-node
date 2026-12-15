@@ -82,10 +82,46 @@ function siteLocalDateKey(at = new Date()) {
   return siteLocalDateTimeString(at).slice(0, 10);
 }
 
+// The column name lands in SQL text, so only a plain, optionally
+// table-qualified identifier is accepted.
+const SQL_COLUMN_NAME = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
+
+/**
+ * Builds SQL that moves a TIMESTAMP column, as this stack's "+00:00" connection
+ * reads it, onto the Sydney calendar, so YEAR() and MONTH() of the result name
+ * the same month a Sydney session (the old PHP site) names. BUG-3320.
+ *
+ * MySQL here has no named-zone tables (CONVERT_TZ to 'Australia/Sydney' gives
+ * NULL), so Sydney's daylight-saving rule is written out. Since 2008 it runs
+ * from the first Sunday in October to the first Sunday in April: in UTC months
+ * 10 to 3 the next Sydney month begins at 13:00 UTC on the last day (+11 h), in
+ * UTC months 4 to 9 at 14:00 UTC (+10 h). Both changeovers fall between the 1st
+ * and the 7th, never across a month boundary, so the shift is exact to the
+ * month (not to the hour on the two changeover days).
+ * tests/invoice-site-month-boundary-qc.test.js holds it to Intl at every month
+ * boundary from 2009 to 2040, on SQLite always and on MySQL in read-only audit mode.
+ *
+ * ADDTIME gives NULL for a zero date (0000-00-00, 15 paid ledger rows on live),
+ * so COALESCE hands such a value back unchanged: it keeps the year 0 / month 0
+ * it always had, and never joins a real month.
+ *
+ * @param {string} column - A column name from our own code, optionally table-qualified.
+ * @returns {string} A SQL datetime expression for YEAR() or MONTH(), or for a
+ *   comparison with a 'YYYY-MM-01 00:00:00' month start.
+ * @throws {TypeError} When column is not a plain column name.
+ */
+function siteMonthClockSql(column) {
+  if (typeof column !== "string" || !SQL_COLUMN_NAME.test(column)) {
+    throw new TypeError("siteMonthClockSql needs a plain column name");
+  }
+  return `COALESCE(ADDTIME(${column}, CASE WHEN MONTH(${column}) IN (10, 11, 12, 1, 2, 3) THEN '11:00:00' ELSE '10:00:00' END), ${column})`;
+}
+
 module.exports = {
   SITE_TIME_ZONE,
   siteLocalParts,
   siteLocalNow,
   siteLocalDateTimeString,
   siteLocalDateKey,
+  siteMonthClockSql,
 };

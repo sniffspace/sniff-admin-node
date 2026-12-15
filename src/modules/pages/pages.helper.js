@@ -326,13 +326,14 @@ async function readScreen(page) {
     return { failure: fail(503, "source_outdated", SOURCE_OUTDATED) };
   }
   const screen = body && body.success === "1" && body.data ? body.data.screen : null;
-  const wordsOnly = ["sitemap", "subscription_success"].includes(page.key) && body?.data?.key === page.key && !screen?.screen && Boolean(screen?.managed_content?.text);
-  const named = screen?.screen === page.key && (Array.isArray(screen.sections) || ["layout", "not_found"].includes(page.key));
+  const wordsOnly = ["sitemap", "subscription_success", "gift_card_view", "promotional"].includes(page.key) && body?.data?.key === page.key && !screen?.screen && Boolean(screen?.managed_content?.text);
+  const named = screen?.screen === page.key && (Array.isArray(screen.sections) || ["layout", "not_found", "space_details", "gift_card_view", "promotional"].includes(page.key));
   if (!res.ok || (!wordsOnly && !named)) {
     console.error(`[pages] ${page.key}: the app server answered ${res.status} without the page asked for`);
     return { failure: fail(502, "source_invalid", SOURCE_INVALID) };
   }
-  return { screen, pictureSizes: body.data.picture_sizes || {} };
+  const source = wordsOnly && ["gift_card_view", "promotional"].includes(page.key) ? { ...screen, screen: page.key } : screen;
+  return { screen: source, pictureSizes: body.data.picture_sizes || {} };
 }
 
 /**
@@ -423,8 +424,8 @@ async function one(key) {
     if (!tableMissing(error)) throw error;
     tableReady = false;
   }
-  const liveEdits = live ? parseEdits(live.edits) : [];
-  const draftEdits = draft ? parseEdits(draft.edits) : [];
+  const liveEdits = live ? content.groupHostEdits(screen, parseEdits(live.edits)) : [];
+  const draftEdits = draft ? content.groupHostEdits(screen, parseEdits(draft.edits)) : [];
   const liveStale = content.staleOf(screen, liveEdits);
   const draftStale = content.staleOf(screen, draftEdits);
   const byPath = (edits) => new Map(edits.map((edit) => [edit.path, edit]));
@@ -547,7 +548,7 @@ async function one(key) {
     path: page.path,
     draft_token: tokenOf(draft),
     // The app's own page, live and with the saved draft (FRONTEND_BASE_URL is the app's address).
-    preview: previewLinks(process.env.FRONTEND_BASE_URL, page, draft),
+    preview: content.wordingOnly(screen) ? null : previewLinks(process.env.FRONTEND_BASE_URL, page, draft),
     status: draft ? "draft" : live ? "live" : "original",
     live: live ? { version: live.version, note: text(live.note), edit_count: liveEdits.length, stale_count: liveStale.size, published_by_name: live.published_by_name, published_date: wallText(live.published_date) || null } : null,
     draft: draft ? { version: draft.version, revision: draft.revision, note: text(draft.note), edit_count: draftEdits.length, stale_count: draftStale.size, updated_by_name: draft.updated_by_name, updated_date: wallText(draft.updated_date) || null } : null,
@@ -560,7 +561,7 @@ async function one(key) {
     placeholders: content.KNOWN_PLACEHOLDERS.map((name) => `{{${name}}}`),
     uploads_ready: Boolean(mediaDir()) || !mediaLibrary.storageProblem(),
     picture_sizes: pictureSizes,
-    builder_layout: state("page/builder_layout", "", false),
+    ...(content.wordingOnly(screen) ? { wording_only: true } : { builder_layout: state("page/builder_layout", "", false) }),
     table_ready: tableReady,
   });
 }
@@ -669,7 +670,7 @@ async function publish(key, token, actor) {
     const { main, draft } = await currentRows(key);
     if (!draft) return fail(404, "no_draft", "This page has no draft to publish.");
     if (tokenOf(draft) !== token) return fail(409, "changed", CHANGED);
-    const edits = parseEdits(draft.edits);
+    const edits = content.groupHostEdits(screen, parseEdits(draft.edits));
     const design = edits.find(edit=>edit.path==="page/builder_layout");
     if (design) {const checked=require("./pages.design").checkDesign(design.value,screen,"publish"); if(checked.error)return fail(400,"invalid",checked.error);}
     const stale = [...content.staleOf(screen, edits)];
@@ -744,7 +745,7 @@ async function restore(key, body, actor) {
     if (body.version > 0) {
       const [rows] = current.main ? await sequelize.query(RESTORE_SOURCE_SQL, { replacements: { main: current.main.id, version: body.version } }) : [[]];
       if (!rows.length) return fail(404, "not_found", "That version can't be found.");
-      edits = parseEdits(rows[0].edits);
+      edits = content.groupHostEdits(screen, parseEdits(rows[0].edits));
       note = `Restored from version ${body.version}`;
       sourceId = Number(rows[0].id);
     }
@@ -774,7 +775,7 @@ async function restore(key, body, actor) {
  *
  * @param {object} screen - The page as its file holds it.
  * @param {string} fieldPath - The picture's path.
- * @returns {{label: string, value: string, locked: boolean}|null} The picture's name in the page file, or null.
+ * @returns {{label: string, value: string, locked: boolean, icon?: boolean}|null} The picture's name in the page file, or null.
  */
 function pictureField(screen, fieldPath) {
   const fields = content.inventory(screen).sections.flatMap((section) => section.fields);
@@ -784,6 +785,9 @@ function pictureField(screen, fieldPath) {
     if (list.kind !== "list" || list.of !== "object" || !fieldPath.startsWith(`${list.path}/`)) continue;
     const [index, key, ...rest] = fieldPath.slice(list.path.length + 1).split("/");
     const spec = rest.length === 0 && /^\d{1,5}$/.test(index || "") ? list.keys.find((k) => k.key === key && k.kind === "picture") : null;
+    if (spec && key === "icon_url" && list.value[index] && list.keys.some(item => item.kind === "icon")) {
+      return { label: `${list.entry} ${Number(index) + 1} · Icon`, value: "", icon: true, locked: Boolean(list.locked || spec.locked) };
+    }
     const value = spec ? content.valueAt(screen, fieldPath) : content.MISSING;
     if (!spec || typeof value !== "string") return null;
     return { label: `${list.entry} ${Number(index) + 1} · ${spec.label}`, value, locked: Boolean(list.locked || spec.locked) };
@@ -816,7 +820,8 @@ async function picture(key, fieldPath, file, actor) {
   if (!file || !file.buffer || !file.buffer.length) return fail(400, "file", "Please choose a picture to upload.");
 
   const originalName = field.value;
-  let original = pictureSizes?.[originalName];
+  // The app draws icons in a small square. Preserve transparent margins at high pixel densities.
+  let original = field.icon ? { width: 96, height: 96 } : pictureSizes?.[originalName];
   const useLibrary = !mediaLibrary.storageProblem();
   try {
     if (!original && dir) {
@@ -838,6 +843,7 @@ async function picture(key, fieldPath, file, actor) {
   try {
     if (file.buffer.length > IMAGE_MAX_BYTES) return fail(400, "file", "Choose a picture under 5 MB.");
     const meta = await sharp(file.buffer, {limitInputPixels: 40_000_000}).rotate().metadata();
+    if (!["jpeg", "png", "webp"].includes(meta.format)) return fail(400, "file", "Only JPG, PNG or WEBP pictures are allowed.");
     // EXIF orientations 5-8 turn the picture a quarter: its width and height swap.
     const turned = Number(meta.orientation) >= 5;
     const width = turned ? meta.height : meta.width;
@@ -846,11 +852,15 @@ async function picture(key, fieldPath, file, actor) {
     original ??= { width, height };
     const minWidth = Math.ceil(original.width / 2);
     const minHeight = Math.ceil(original.height / 2);
-    if (width < minWidth || height < minHeight) {
+    if (!field.icon && (width < minWidth || height < minHeight)) {
       return fail(400, "file", `This picture is too small for this place: it needs to be at least ${minWidth} × ${minHeight} pixels (the original is ${original.width} × ${original.height}).`);
     }
     // Re-encoded, so what is stored is a picture and nothing else, in exactly the original's size.
-    data = await sharp(file.buffer).rotate().resize(original.width, original.height, { fit: "cover", position: sharp.strategy.attention }).webp({ quality: 82 }).toBuffer();
+    const resize = field.icon
+      ? { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }
+      : { fit: "cover", position: sharp.strategy.attention };
+    data = await sharp(file.buffer, { limitInputPixels: 40_000_000 }).rotate()
+      .resize(original.width, original.height, resize).webp({ quality: field.icon ? 92 : 82 }).toBuffer();
   } catch {
     return fail(400, "file", "That file is not a valid picture. Please upload a JPG, PNG or WEBP picture.");
   }

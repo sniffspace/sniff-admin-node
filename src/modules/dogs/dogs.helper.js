@@ -2,6 +2,7 @@ const { identity } = require('../../services/identity.service');
 const { showsReal, isPending, listIdentity, listIdentityNotice } = require('../../helpers/list-identity.helper');
 const { siteNow } = require('../../helpers/clock.helper');
 const { queries } = require('./dogs.queries');
+const { finishSearchPage } = require('../../helpers/search.helper');
 const { OPTIONS } = require('./dogs.options');
 
 const ok = (message, type, data) => ({ status: '1', code: 200, message, type, data });
@@ -110,7 +111,14 @@ const searchFiltersFor = async (q, revealed) => {
  */
 const list = async (q, paging, revealed) => {
   const { filters: f, notice: searchNotice } = await searchFiltersFor(q, revealed);
-  const [rows, total] = await Promise.all([queries.list(f, paging), queries.count(f)]);
+  const filtered = Object.keys(q).some(key => !['page', 'per_page', 'sort', 'order'].includes(key) && q[key] != null && q[key] !== '');
+  // A short filtered page proves its exact total. Keep the parallel reads for the unfiltered list.
+  const { rows, total } = filtered
+    ? await finishSearchPage(
+      await queries.list(f, { ...paging, limit: paging.limit + 1 }),
+      paging.limit, paging.offset, () => queries.count(f),
+    )
+    : await Promise.all([queries.list(f, paging), queries.count(f)]).then(([rows, total]) => ({ rows, total }));
   const owners = [...new Set(rows.filter((r) => r.owner_row_id !== null).map((r) => Number(r.userid)))];
   const lookup = revealed && owners.length ? await identity.forList(owners) : null;
   const row = (r) => {

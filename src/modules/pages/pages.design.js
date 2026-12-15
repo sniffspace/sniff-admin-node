@@ -26,6 +26,10 @@ function checkDesign(raw, screen, mode = "draft") {
   const checked = checkBlocks({ sections: value.blocks }, options);
   if (!checked.ok) return { error: checked.errors[0]?.message || "Please check the new blocks." };
   const native = new Set((screen.sections || []).map((s) => s.id));
+  // These screens use the visitor's single built-in page body instead of separate named sections.
+  if (!native.size && ["not_found", "sitemap", "subscription_success"].includes(screen.screen ?? screen._screen)) {
+    native.add("page_body");
+  }
   const top = new Set(native);
   const ids = new Set(native);
   const boxes = new Set();

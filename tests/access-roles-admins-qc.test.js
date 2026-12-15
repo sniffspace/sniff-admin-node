@@ -7,7 +7,7 @@ const request = require("supertest");
 const app = require("../src/bootstrap/app");
 const laravel = require("../src/services/laravel.service");
 const helper = require("../src/modules/auth/auth.helper");
-const { PERMISSIONS } = require("../src/config/permissions");
+const { ACTIONS: PERMISSION_ACTIONS, PERMISSIONS, pairKey } = require("../src/config/permissions");
 const fakeDb = require("./_fake-db");
 const { unlock: unlockIdentityAccess } = require("./_identity-access");
 const { identity } = require("../src/services/identity.service");
@@ -118,7 +118,9 @@ test("GET /roles: only admin roles, with users, permissions read through myAdmin
   assert.deepEqual(byId[5].permissions, ["admins.view"], "banner_list maps to nothing; user_list -> admins.view");
   const cat = Object.fromEntries(res.body.data.catalogue.map((c) => [c.key, c]));
   assert.equal(cat["spaces.edit"].assignable, true);
-  assert.deepEqual(cat["spaces.calendar"].myadmin_actions, ["mod_adminspace/display_calender", "mod_adminspace/update_calender"]);
+  assert.deepEqual(PERMISSION_ACTIONS["spaces.calendar"].map(([module, action]) => pairKey(module, action)), ["mod_adminspace/display_calender", "mod_adminspace/update_calender"]);
+  assert.equal(cat["spaces.calendar"].full_access_only, false);
+  assert.ok(res.body.data.catalogue.every(entry => !Object.hasOwn(entry, "myadmin_actions")));
   assert.equal(cat["bookings.refund"].assignable, false, "no myAdmin action -> full-access roles only");
 });
 

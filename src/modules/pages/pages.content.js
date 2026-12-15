@@ -45,6 +45,9 @@ function fingerprint(value) {
 const SECTION_NAMES = Object.freeze({
   hero_section: ["Top banner", "The picture and words across the top of the page."],
   value_section: ["Vision and mission", "The cards that introduce the vision, mission and other values."],
+  successful_hosts_section: ["Host videos", "Add or replace a YouTube video, then edit its title and location."],
+  yard_section: ["Is your yard", "Add a yard card or select one to change its wording and picture."],
+  seeking_section: ["Space types", "Add, reorder or edit the spaces guests are looking for."],
   story_intro_section: ["Story heading", "The heading above the story."],
   story_rows_section: ["Our story", "The story, in rows of words beside a picture."],
   final_section: ["Closing message", "The message and picture at the bottom of the page."],
@@ -70,6 +73,56 @@ const humanise = (key) => {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Section";
 };
 
+const wordingScreens = new Set(["find_space", "space_details", "egift_card", "gift_card_view", "guest_injury_incident_report", "promotional"]);
+const wordingOnly = screen => wordingScreens.has(screen?.screen ?? screen?._screen);
+
+/**
+ * Collects display text for working forms without changing validation, submissions or business data.
+ * @param {object} screen - A registered content source.
+ * @returns {object[]} Plain text fields with their original paths and limits.
+ */
+function applicationWords(screen) {
+  const fields = [];
+  const add = (path, label, value) => {
+    if (typeof value !== "string" || !value.trim() || /[<>]/.test(value)) return;
+    fields.push({ path, label, value, kind: "text", format: "text", required: true, locked: false, lock_reason: null,
+      max: limitOf(value), multiline: value.length > 90 || value.includes("\n"), allow_line_breaks: value.includes("\n"),
+      empty: "Enter the wording for this field." });
+  };
+  const safeKey = key => /^[a-zA-Z0-9_-]+$/.test(key) && !FORBIDDEN_SEGMENTS.has(key);
+  for (const [key, item] of Object.entries(screen.managed_content?.text ?? {})) {
+    if (!safeKey(key) || /^seo_|_url$|_route$/.test(key)) continue;
+    add("page/managed_content/text/" + key + "/value", humanise(key), item?.value);
+  }
+  for (const section of screen.sections ?? []) {
+    if (!safeKey(section.id) || screen.sections.filter(item => item.id === section.id).length !== 1) continue;
+    const base = "sections/" + section.id + "/data/";
+    const data = section.data ?? {};
+    const group = humanise(section.id) + " · ";
+    for (const [key, value] of Object.entries(data)) {
+      if (!safeKey(key)) continue;
+      const display = ["title", "mobile_title", "search_placeholder", "space_count_label", "rating_label", "price_unit", "dogs_label", "capacity_label", "area_label"];
+      if (display.includes(key) || (screen.screen === "egift_card" &&
+        /^(description|kicker|headline|headline_highlight|subtitle|terms|validity|question|select_payment_method|paypal_redirect|terms_prefix|save_and_continue|collapsed_\w+|field_\w+|placeholder_\w+|\w+_(?:label|title|help))$/.test(key))) {
+        add(base + key, group + humanise(key), value);
+      }
+    }
+    if (screen.screen !== "guest_injury_incident_report") continue;
+    for (const bucket of ["labels", "messages", "breadcrumbs"]) {
+      for (const [key, value] of Object.entries(data[bucket] ?? {})) {
+        if (safeKey(key)) add(base + bucket + "/" + key, (/^success_/.test(key) ? "Confirmation · " : group) + humanise(key), value);
+      }
+    }
+    for (const [key, item] of Object.entries(data.fields ?? {})) {
+      if (!safeKey(key)) continue;
+      for (const name of ["label", "placeholder", "help"]) add(base + "fields/" + key + "/" + name, humanise(key) + " · " + humanise(name), item?.[name]);
+    }
+    if (Array.isArray(data.blocks)) data.blocks.forEach((block, i) =>
+      add(base + "blocks/" + i + "/text", group + "Paragraph " + (i + 1), block?.text));
+  }
+  return fields;
+}
+
 /**
  * Lists what the editor offers for one page: every section with its switch, and in each the words
  * and pictures that may be changed, with their labels and limits.
@@ -79,6 +132,7 @@ const humanise = (key) => {
  *   The editor's outline: the sections, and the words of the page itself.
  */
 function inventory(screen) {
+  if (wordingOnly(screen)) return { sections: [], page_fields: applicationWords(screen) };
   const sections = Array.isArray(screen && screen.sections) ? screen.sections : [];
   const idCounts = sections.reduce((counts, s) => counts.set(s && s.id, (counts.get(s && s.id) || 0) + 1), new Map());
   const out = [];
@@ -126,6 +180,64 @@ function inventory(screen) {
       }
     };
     walk(section.data, base, []);
+    // Preserve the original positions of interactive steps, help answers and gallery photos.
+    // Only the displayed fields are offered. Their routes, metrics and internal keys stay intact.
+    const data = section.data;
+    const expose = (tail, label, value, kind = "text") => {
+      if (typeof value === "string") add(base + "/" + tail, [label], value, kind);
+    };
+    if (screen.screen === "become_host" && ["hero_section", "green_cta_section", "faq_section"].includes(section.id)) {
+      expose("button_url", "Button URL", data?.button_url, "link");
+    }
+    if (screen.screen === "home") {
+      if (["hosting_safety_section", "latest_spaces_section", "gallery_section"].includes(section.id)) expose("cta/route", "Button URL", data?.cta?.route, "link");
+      if (section.id === "about_section") expose("route", "Link URL", data?.route, "link");
+      if (section.id === "blog_section") expose("button_url", "Button URL", data?.button_url, "link");
+    }
+    if (screen.screen === "home" && section.id === "how_sniffspace_works_section" && Array.isArray(data?.columns)) {
+      data.columns.forEach((column, i) => {
+        const prefix = "columns/" + i + "/";
+        const name = column?.id === "guest" ? "Guest" : column?.id === "host" ? "Host" : "Tab " + (i + 1);
+        expose(prefix + "title", name + " tab", column?.title);
+        expose(prefix + "cta/label", name + " button", column?.cta?.label);
+        expose(prefix + "cta/route", name + " button URL", column?.cta?.route, "link");
+        if (Array.isArray(column?.steps)) column.steps.forEach((step, j) => {
+          const label = name + " step " + (j + 1);
+          expose(prefix + "steps/" + j + "/title", label + " heading", step?.title);
+          expose(prefix + "steps/" + j + "/detail", label + " description", step?.detail);
+        });
+      });
+    }
+    if (screen.screen === "home" && ["testimonials_section", "faq_section"].includes(section.id) && Array.isArray(data?.tabs)) {
+      data.tabs.forEach((tab, i) => expose("tabs/" + i + "/label", "Tab " + (i + 1) + " label", tab?.label));
+    }
+    if (screen.screen === "home" && section.id === "gallery_section" && Array.isArray(data?.images)) {
+      data.images.forEach((name, i) => expose("images/" + i, "Gallery picture " + (i + 1), name, "picture"));
+    }
+    if (screen.screen === "become_host" && Array.isArray(data?.items) && !fields.some(field => field.path === base + "/items")) {
+      data.items.forEach((item, i) => {
+        const prefix = "items/" + i + "/";
+        if (["yard_section", "seeking_section", "successful_hosts_section"].includes(section.id)) {
+          const label = "Card " + (i + 1);
+          expose(prefix + "title", label + " heading", item?.title);
+          if (section.id === "successful_hosts_section") expose(prefix + "location", label + " location", item?.location);
+          else expose(prefix + "image", label + " picture", item?.image, "picture");
+        }
+        if (section.id !== "faq_section") return;
+        expose(prefix + "question", "Question " + (i + 1), item?.question);
+        if (!Array.isArray(item?.answer_blocks)) {
+          expose(prefix + "answer", "Answer " + (i + 1), item?.answer);
+          return;
+        }
+        item.answer_blocks.forEach((block, j) => {
+          const label = "Answer " + (i + 1) + " · Part " + (j + 1);
+          const blockPath = prefix + "answer_blocks/" + j + "/";
+          if (block?.type === "bullets" && Array.isArray(block.items)) {
+            block.items.forEach((point, k) => expose(blockPath + "items/" + k, label + " · Point " + (k + 1), point));
+          } else expose(blockPath + "text", label, block?.text);
+        });
+      });
+    }
 
     const [name, description] = Object.prototype.hasOwnProperty.call(SECTION_NAMES, section.id) ? SECTION_NAMES[section.id] : [humanise(section.id), ""];
     out.push({
@@ -146,6 +258,16 @@ function inventory(screen) {
     const value = screen && Object.prototype.hasOwnProperty.call(screen, key) ? screen[key] : undefined;
     if (typeof value !== "string") continue;
     pageFields.push({ path: `page/${key}`, label, kind: "text", format: "text", value, multiline: false, allow_line_breaks: false, required: value.trim() !== "", max: limitOf(value), empty: `Please enter ${theLabel(label)}.`, locked: false, lock_reason: null });
+  }
+  if (screen?.screen === "not_found" && Array.isArray(screen.help_links)) {
+    screen.help_links.forEach((link, index) => {
+      const value = link?.label;
+      if (typeof value !== "string") return;
+      const label = "Help link " + (index + 1);
+      pageFields.push({ path: "page/help_links/" + index + "/label", label, kind: "text", format: "text",
+        value, multiline: false, allow_line_breaks: false, required: Boolean(value.trim()), max: limitOf(value),
+        empty: "Please enter the link wording.", locked: false, lock_reason: null });
+    });
   }
   if (!screen?.screen || ["home", "become_host"].includes(screen.screen)) {
     for (const [key, entry] of Object.entries(screen?.managed_content?.text ?? {})) {
@@ -173,6 +295,10 @@ function valueAt(screen, path) {
     if (parts.length === 5 && parts[1] === "managed_content" && parts[2] === "text" && parts[4] === "value" && !FORBIDDEN_SEGMENTS.has(parts[3]) && Object.hasOwn(screen?.managed_content?.text ?? {}, parts[3])) {
       const value = screen.managed_content.text[parts[3]]?.value;
       return typeof value === "string" ? value : MISSING;
+    }
+    if (screen?.screen === "not_found" && /^page\/help_links\/(0|[1-9]\d{0,4})\/label$/.test(path)) {
+      const label = screen.help_links?.[Number(parts[2])]?.label;
+      return typeof label === "string" ? label : MISSING;
     }
     const known = parts.length === 2 && Object.prototype.hasOwnProperty.call(PAGE_LABELS, parts[1]) && screen && Object.prototype.hasOwnProperty.call(screen, parts[1]);
     return known && typeof screen[parts[1]] === "string" ? screen[parts[1]] : MISSING;
@@ -208,7 +334,7 @@ function staleOf(screen, edits) {
   if (!stored.length) return stale;
   const outline = inventory(screen);
   const offered = new Map(outline.page_fields.map((field) => [field.path, field.kind]));
-  offered.set("page/builder_layout","layout");
+  if (!wordingOnly(screen)) offered.set("page/builder_layout","layout");
   for (const section of outline.sections) {
     offered.set(section.switch_path, "switch");
     for (const field of section.fields) offered.set(field.path, field.kind);
@@ -254,7 +380,7 @@ function check(screen, wanted, { pictureExists }) {
       continue;
     }
     seen.add(path);
-    if (path === "page/builder_layout") {
+    if (path === "page/builder_layout" && !wordingOnly(screen)) {
       if (item.value === "") continue;
       const design = require("./pages.design").checkDesign(item.value, screen);
       if (design.error) errors[path] = design.error;
@@ -319,6 +445,13 @@ function check(screen, wanted, { pictureExists }) {
       continue;
     } else {
       if (item.value === shipped) continue;
+      if (wordingOnly(screen) && typeof item.value === "string") {
+        const variables = value => (value.match(/\{\{?[^{}]+\}\}?/g) || []).sort().join(" ");
+        if (variables(item.value) !== variables(shipped) || /[{}]/.test(item.value.replace(/\{\{?[^{}]+\}\}?/g, ""))) {
+          errors[path] = variables(shipped) ? "Keep the original placeholders " + variables(shipped) + "." : "Remove the extra brackets.";
+          continue;
+        }
+      }
       const result = checkText(field, item.value);
       if (result.error) {
         errors[path] = result.error;
@@ -332,4 +465,39 @@ function check(screen, wanted, { pictureExists }) {
   return { errors, edits, cleaned };
 }
 
-module.exports = { fingerprint, inventory, valueAt, staleOf, check, KNOWN_PLACEHOLDERS, UPLOADED_PICTURE, MISSING };
+/**
+ * Presents earlier single-card edits as lists without changing saved history or the source screen.
+ *
+ * @param {object} screen - The current page file.
+ * @param {object[]} edits - Stored page changes.
+ * @returns {object[]} Compatible edits, retaining unmatched changes for the stale warning.
+ */
+function groupHostEdits(screen, edits) {
+  if (screen?.screen !== "become_host" || !edits.length) return edits;
+  const occupied = new Set(edits.map(edit => edit?.path));
+  const grouped = new Map();
+  const remaining = [];
+  for (const edit of edits) {
+    const match = /^(sections\/(successful_hosts_section|yard_section|seeking_section)\/data\/items)\/(\d+)\/(title|location|image)$/.exec(edit?.path);
+    if (!match || occupied.has(match[1]) || typeof edit.value !== "string") {
+      remaining.push(edit);
+      continue;
+    }
+    const [, path, section, index, key] = match;
+    const current = valueAt(screen, path);
+    const item = Array.isArray(current) && current[Number(index)];
+    const allowed = key === "title" || (section === "successful_hosts_section" ? key === "location" : key === "image");
+    if (!allowed || !item || typeof item[key] !== "string" || fingerprint(item[key]) !== edit.was) {
+      remaining.push(edit);
+      continue;
+    }
+    if (!grouped.has(path)) {
+      const value = current.map(row => ({ ...row }));
+      grouped.set(path, { path, format: "list", value, text: value, was: fingerprint(current), origins: current.map((_, i) => i) });
+    }
+    grouped.get(path).value[Number(index)][key] = edit.value;
+  }
+  return [...remaining, ...grouped.values()];
+}
+
+module.exports = { groupHostEdits, wordingOnly, fingerprint, inventory, valueAt, staleOf, check, KNOWN_PLACEHOLDERS, UPLOADED_PICTURE, MISSING };

@@ -28,6 +28,9 @@ const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { containsPattern } = require('../../helpers/search.helper');
 const { customerRollIds, customerSql, notDeletedSql } = require("../../helpers/customer-rule.helper");
+const { monthWindow } = require('../finance/finance.helper');
+const ssBank = require('../finance/finance.ss-bank');
+const providerSync = require('../finance/finance.provider-sync');
 
 const timeoutMs = () => positiveInt(process.env.DASHBOARD_QUERY_TIMEOUT_MS, 8000);
 const hint = () => `/*+ MAX_EXECUTION_TIME(${timeoutMs()}) */`;
@@ -37,6 +40,44 @@ const select = async (sql, replacements = {}) => {
   return rows;
 };
 const n = (value) => (value === null || value === undefined ? 0 : Number(value));
+const PROCESSING = 'COALESCE(SUM(ROUND(COALESCE(b.service_fee, 0) * 100)), 0) AS processing_cents';
+
+/**
+ * Returns extra revenue columns only for a finance reader's current period.
+ *
+ * @param {boolean} enabled - Whether the caller may see the revenue breakdown.
+ * @param {boolean} available - Whether the settlement fields have been installed.
+ * @returns {string} A fixed projection with no user-supplied fragments.
+ */
+function revenueColumns(enabled, available) {
+  if (!enabled) return '';
+  const fees = available ? `,
+    COUNT(CASE WHEN b.payment_method = '1' AND ${providerSync.SYNCED_SQL} THEN 1 END) AS matched_cards,
+    COUNT(CASE WHEN b.payment_method = '0' AND ${providerSync.SYNCED_SQL} THEN 1 END) AS matched_paypal,
+    SUM(CASE WHEN b.payment_method = '1' THEN b.ss_fee_cents ELSE 0 END) AS stripe_fees,
+    SUM(CASE WHEN b.payment_method = '0' THEN b.ss_fee_cents ELSE 0 END) AS paypal_fees` : '';
+  return `, ${PROCESSING},
+    COALESCE(SUM(${ssBank.HOST_CENTS_SQL}), 0) AS host_cents,
+    COUNT(CASE WHEN b.payment_method = '1' THEN 1 END) AS cards,
+    COUNT(CASE WHEN b.payment_method = '0' THEN 1 END) AS paypal,
+    COUNT(CASE WHEN b.payment_method IS NULL OR b.payment_method NOT IN ('0','1','2','3') THEN 1 END) AS unknown_method${fees}`;
+}
+
+/**
+ * Keeps fees unknown when a gateway payment lacks a stored settlement amount.
+ *
+ * @param {object} row - The one completed-booking aggregate for the period.
+ * @returns {object} Earnings and any provable gateway costs in whole cents.
+ */
+function revenue(row) {
+  const stripe = n(row.unknown_method) || n(row.cards) !== n(row.matched_cards) ? null : n(row.stripe_fees);
+  const paypal = n(row.unknown_method) || n(row.paypal) !== n(row.matched_paypal) ? null : n(row.paypal_fees);
+  return {
+    host_cents: n(row.host_cents), processing_cents: n(row.processing_cents),
+    stripe_cents: stripe, paypal_cents: paypal,
+    net_cents: stripe === null || paypal === null ? null : n(row.commission_cents) + n(row.processing_cents) - stripe - paypal,
+  };
+}
 
 const OPEN_WEEKDAY = "(s.sunday='1' OR s.monday='1' OR s.tuesday='1' OR s.wednesday='1' OR s.thursday='1' OR s.friday='1' OR s.saturday='1')";
 
@@ -58,34 +99,39 @@ const bookingCount = async ({ status, from = null, to = null, stateSpellings }) 
 };
 
 const queries = {
-  async customers({ from, to }) {
+  async customers({ from, to, previousTo }) {
     const who = customerSql("u", await customerRollIds());
+    const compare = previousTo ? ', SUM(u.created_date < :to) AS registered, SUM(u.created_date < :previousTo) AS previous' : '';
     const [row] = await select(
       `SELECT COUNT(*) AS total,
               SUM(u.mobileverification='1' AND u.emailverification='1' AND u.idverification='1' AND u.isgreenidverified='1') AS verified,
-              SUM(u.created_date >= :from AND u.created_date < :to) AS joined_in_period
+              SUM(u.created_date >= :from AND u.created_date < :to) AS joined_in_period${compare}
          FROM dtm_user u
         WHERE ${who.sql} AND ${notDeletedSql("u")}`,
-      { from, to, ...who.replacements },
+      { from, to, previousTo, ...who.replacements },
     );
     const total = n(row.total);
     const verified = n(row.verified);
-    return { total, verified, unverified: total - verified, joined_in_period: n(row.joined_in_period) };
+    return { total, verified, unverified: total - verified, joined_in_period: n(row.joined_in_period),
+      ...(previousTo ? { registered: n(row.registered), previous: n(row.previous) } : {}) };
   },
 
-  async dogs({ today, monthEnd }) {
+  async dogs({ today, monthEnd, suspendFrom, suspendTo }) {
+    const due = suspendFrom ? `, SUM((d.suspend IS NULL OR d.suspend <> '1')
+      AND d.vaccinationdate >= :suspendFrom AND d.vaccinationdate < :suspendTo) AS suspension_due` : '';
     const [row] = await select(
       `SELECT COUNT(*) AS total,
               SUM(d.isactive = 1 AND d.suspend = '0') AS active,
               SUM(d.suspend = '1') AS suspended,
               SUM(d.isactive = 0 AND d.suspend = '0') AS inactive,
-              SUM(d.vaccinationdate BETWEEN :today AND :monthEnd) AS vaccination_due
+              SUM(d.vaccinationdate BETWEEN :today AND :monthEnd) AS vaccination_due${due}
          FROM dtm_dogs d
          JOIN dtm_user u ON u.id = d.userid AND ${notDeletedSql("u")}
         WHERE d.draft = 0`,
-      { today, monthEnd },
+      { today, monthEnd, suspendFrom, suspendTo },
     );
-    return { total: n(row.total), active: n(row.active), suspended: n(row.suspended), inactive: n(row.inactive), vaccination_due: n(row.vaccination_due) };
+    return { total: n(row.total), active: n(row.active), suspended: n(row.suspended), inactive: n(row.inactive),
+      vaccination_due: n(row.vaccination_due), ...(suspendFrom ? { suspension_due: n(row.suspension_due) } : {}) };
   },
 
   async spaces({ stateSpellings }) {
@@ -149,27 +195,29 @@ const queries = {
   },
 
   /** Completed-booking money between two calendar days [from, to). */
-  async money({ from, to, stateSpellings }) {
+  async money({ from, to, stateSpellings, includeFlow }) {
+    const available = includeFlow && await providerSync.availability();
     const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
     const [row] = await select(
       `SELECT COUNT(*) AS bookings,
               ROUND(COALESCE(SUM(b.sniffspace_fee), 0) * 100) AS commission_cents,
-              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents
+              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents${revenueColumns(includeFlow, available)}
          FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
         WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}`,
       { from, to, stateSpellings },
     );
-    return { bookings: n(row.bookings), commission_cents: n(row.commission_cents), sales_cents: n(row.sales_cents) };
+    return { bookings: n(row.bookings), commission_cents: n(row.commission_cents), sales_cents: n(row.sales_cents),
+      ...(includeFlow ? { flow: revenue(row) } : {}) };
   },
 
   /** One row per month of the year that has completed bookings (the caller fills the gaps). */
-  async incomeByMonth({ from, to, stateSpellings }) {
+  async incomeByMonth({ from, to, stateSpellings, overview }) {
     const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
     return select(
       `SELECT YEAR(b.booking_date) AS year, MONTH(b.booking_date) AS month,
               COUNT(*) AS bookings,
               ROUND(COALESCE(SUM(b.sniffspace_fee), 0) * 100) AS commission_cents,
-              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents
+              ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents${overview ? ', ' + PROCESSING : ''}
          FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
         WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
         GROUP BY YEAR(b.booking_date), MONTH(b.booking_date)`,
@@ -189,6 +237,52 @@ const queries = {
     return { first: first ? n(first.y) : null, last: last ? n(last.y) : null };
   },
 };
+
+/**
+ * Reads the national balance and movements from the same ledger as SS Bank.
+ *
+ * @param {object} dates - Inclusive Sydney start and end dates.
+ * @param {string} today - The same Sydney day used by the dashboard cache.
+ * @returns {Promise<object>} The four bank figures in cents.
+ */
+queries.bank = (dates, today) => ssBank.summary(dates, today);
+
+/**
+ * Counts positive unpaid host balances without a default withdrawal method.
+ *
+ * @param {string} today - The current Sydney day, independent of historical filters.
+ * @returns {Promise<number>} The number of affected hosts in the current payout month.
+ */
+queries.missingBankHosts = async today => {
+  // Finance imports calendar helpers from this module, so resolve its predicates after startup.
+  const { IN_MONTH, BOOKING_ROW } = require('../finance/finance.payouts');
+  const { start, next, startUtc, nextUtc } = monthWindow(Number(today.slice(5, 7)), Number(today.slice(0, 4)));
+  const [row] = await select(
+    `SELECT COUNT(*) AS missing FROM (
+       SELECT t.userid FROM dtm_transaction t
+        WHERE t.is_paid = '0' AND ${BOOKING_ROW} AND ${IN_MONTH}
+        GROUP BY t.userid
+       HAVING SUM(CASE WHEN t.type = 'c' THEN t.amount ELSE -t.amount END) > 0
+     ) unpaid WHERE NOT EXISTS (
+       SELECT 1 FROM dtm_customer_withdraw_methods w WHERE w.userid = unpaid.userid AND w.is_default = '1'
+     )`, { start, next, startUtc, nextUtc });
+  return n(row.missing);
+};
+
+/**
+ * Reads only public booking fields, ordered by creation within the visit-date selection.
+ *
+ * @param {object} filters - The date range and accepted spellings for the selected state.
+ * @returns {Promise<object[]>} At most five bookings, with row ID breaking creation-time ties.
+ */
+queries.recentBookings = async ({ from, to, stateSpellings }) => select(
+  `SELECT b.id, b.booking_id, b.space_id, COALESCE(NULLIF(b.space_name, ''), s.name) AS space, s.state,
+          GREATEST(0, ROUND(COALESCE(b.total_price, 0) * 100) - ROUND(COALESCE(b.discountamout, 0) * 100)) AS amount_cents,
+          b.payment_method, b.booking_status
+     FROM dtm_booking b FORCE INDEX (idx_booking_status_date) LEFT JOIN dtm_spaces s ON s.id = b.space_id
+    WHERE b.booking_status IN ('1', '3', '4') AND COALESCE(b.is_deleted, 0) = 0
+      AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
+    ORDER BY b.booking_created_dt DESC, b.id DESC LIMIT 5`, { from, to, stateSpellings });
 
 /**
  * Matches names, localities, postcodes and public space references with the same bound search value.

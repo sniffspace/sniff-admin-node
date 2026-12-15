@@ -51,6 +51,10 @@ const partsOf = (value) => (Array.isArray(value) ? value : typeof value === "str
 function keySpecs(entries, sectionType) {
   const order = [];
   for (const entry of entries) for (const key of Object.keys(entry)) if (!order.includes(key)) order.push(key);
+  // Old cards store a bundled symbol. Keep it as the fallback when the uploaded icon is cleared.
+  if (sectionType === "icon_cards" && order.includes("icon") && !order.includes("icon_url")) {
+    order.splice(order.indexOf("icon") + 1, 0, "icon_url");
+  }
   const specs = [];
   for (const key of order) {
     const present = entries.map((entry) => entry[key]).filter((value) => value !== undefined);
@@ -65,6 +69,10 @@ function keySpecs(entries, sectionType) {
       specs.push({ key, kind: "icon", label: "Icon", required: true, options: [...new Set(present)] });
     } else if (key === "number" && present.every((value) => typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value)))) {
       specs.push({ key, kind: "number", label: "Number", required: true, as: typeof present[0] });
+    } else if (sectionType === "video_cards" && strings && (key === "location" || key === "youtube_url")) {
+      specs.push(key === "youtube_url"
+        ? { key, kind: "link", label: "YouTube URL", required: true, max: MAX_LINK }
+        : { key, kind: "text", label: "Location", required: false, max: 160 });
     } else if (sectionType === "host_promo" && key === "route" && strings) {
       specs.push({ key, kind: "link", label: "Page address", required, max: MAX_LINK });
     } else if (Object.prototype.hasOwnProperty.call(LINK_LABELS, key) && strings) {
@@ -128,7 +136,12 @@ function describeList({ key, value, path, labelParts, sectionId, sectionType, tw
   if (key === "blocks" && value.every((entry) => isObject(entry) && typeof entry.type === "string")) {
     return { path, kind: "list", label: label("Text"), entry: "Block", of: "block", fixed: false, min: 1, max: blocks.MAX_BLOCKS, value: blocks.editorBlocks(value), ...lock };
   }
-  const homeList = sectionId === 'hosting_safety_section' && key === 'items' ? ['Cards','Card']
+  const hostVideos = sectionId === 'successful_hosts_section' && sectionType === 'video_cards';
+  const hostCards = (sectionId === 'yard_section' && sectionType === 'checklist') ||
+    (sectionId === 'seeking_section' && sectionType === 'interest_cards');
+  const homeList = key === 'items' && hostVideos ? ['Host videos', 'Video']
+    : key === 'items' && hostCards ? ['Cards', 'Card']
+    : sectionId === 'hosting_safety_section' && key === 'items' ? ['Cards','Card']
     : sectionId === 'host_cta_section' && key === 'benefits' ? ['Benefits','Benefit']
     : sectionId === 'host_cta_section' && key === 'ctas' ? ['Buttons','Button'] : null;
   if ((homeList || Object.prototype.hasOwnProperty.call(OBJECT_LISTS, key)) && value.every(isObject)) {
@@ -287,9 +300,8 @@ function checkList(field, entries, file, { pictureExists }) {
         }
       } else if (spec.kind === "link") {
         const address = key === "route" && raw === undefined ? source.route : raw;
-        const result = checkLink({ required: spec.required, max: spec.max, empty }, address);
+        const result = checkLink({ key, required: spec.required, max: spec.max, empty }, address);
         if (result.error) errors[`${at}/${key}`] = result.error;
-        else if (key === "route" && result.value && !result.value.startsWith("/")) errors[`${at}/${key}`] = "Enter a page address on this site starting with /.";
         else {
           view[key] = result.value;
           put(key, result.value, result.value, !result.value);

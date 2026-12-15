@@ -345,16 +345,16 @@ test("rights: signed out 401; a role without the Page manager 403 on every route
   assert.equal((await (await as(1)).get("/api/pages")).status, 200);
 });
 
-test("the list: all 26 pages in three groups, with what is live and what is waiting as a draft", async () => {
+test("the list: all 32 pages in three groups, with what is live and what is waiting as a draft", async () => {
   seed({ version: 1, state: "published", revision: 2, edits: [{ path: TITLE, value: "x", was: "y" }] });
   seed({ version: 2, state: "draft", revision: 3, edits: [] });
   const res = await (await as(1)).get("/api/pages?per_page=50");
   assert.equal(res.status, 200);
-  assert.equal(res.body.data.rows.length, 26);
+  assert.equal(res.body.data.rows.length, 32);
   assert.equal(res.body.data.content_ready, true);
   const about = res.body.data.rows.find((r) => r.key === "about");
   assert.deepEqual([about.id, about.name, about.group, about.path, about.status], [1, "About Us", "Content pages", "/about-us", "draft"]);
-  assert.deepEqual(res.body.data.rows.map((r) => r.id), Array.from({ length: 26 }, (_, i) => i + 1), "every row carries its registry number as its id");
+  assert.deepEqual(res.body.data.rows.map((r) => r.id), Array.from({ length: 32 }, (_, i) => i + 1), "every row carries its registry number as its id");
   assert.deepEqual(about.live, { version: 1, edit_count: 1, published_by_name: "F1 Admin", published_date: NOW() });
   assert.deepEqual(about.draft, { version: 2, edit_count: 0, updated_by_name: "F1 Admin", updated_date: NOW() });
   const terms = res.body.data.rows.find((r) => r.key === "terms_of_service");
@@ -379,14 +379,14 @@ test("the list sorts, filters and searches on the server: every column, empty va
   const drafts = (await admin.get("/api/pages?status=draft")).body.data;
   assert.deepEqual([drafts.total, drafts.rows.map((r) => r.key)], [1, ["host_acknowledgement"]]);
   assert.equal((await admin.get("/api/pages?status=live")).body.data.total, 2);
-  assert.equal((await admin.get("/api/pages?status=original")).body.data.total, 23);
+  assert.equal((await admin.get("/api/pages?status=original")).body.data.total, 29);
   assert.equal((await admin.get("/api/pages?group=legal")).body.data.total, 11);
   assert.equal((await admin.get("/api/pages?group=content")).body.data.total, 10);
   assert.deepEqual(await keys("?search=acknowledgement"), ["guest_acknowledgement", "host_acknowledgement"]);
   assert.deepEqual(await keys("?search=waiver"), [], "the Dog Waiver and the old combined page are not edited here (8 Dec 2026)");
   assert.deepEqual(await keys("?search=%2Fnews-room"), ["media"]);
   const second = (await admin.get("/api/pages?per_page=10&page=3")).body.data;
-  assert.deepEqual([second.total, second.rows.length, second.total_pages], [26, 6, 3]);
+  assert.deepEqual([second.total, second.rows.length, second.total_pages], [32, 10, 4]);
   assert.equal((await admin.get("/api/pages?sort=edits")).status, 400);
   assert.equal((await admin.get("/api/pages?status=deleted")).status, 400);
   const reads = written("WITH registered AS");
@@ -401,7 +401,7 @@ test("the page builder's columns not on this database yet: the list opens with e
   missingColumns = true;
   const list = await admin.get("/api/pages");
   assert.equal(list.status, 200, "the screen must not fail because the table is missing");
-  assert.equal(list.body.data.total, 26);
+  assert.equal(list.body.data.total, 32);
   assert.equal(list.body.data.table_ready, false);
   assert.ok(list.body.data.rows.every((row) => row.status === "original" && row.live === null && row.draft === null));
   const page = await admin.get("/api/pages/about");

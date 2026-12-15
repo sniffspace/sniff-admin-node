@@ -24,7 +24,7 @@ const canvasParts = async (req, res) => response.success(res, "Page design fetch
 const menuDefaults = async (req, res) => {
   const source = await require("../pages/pages.helper").readScreen({ key: "layout" });
   if (source.failure) return answer(res, source.failure);
-  return response.success(res, "Site menus fetched.", "builder_menus", { notice: source.screen.top_bar ?? { enabled: false, text: "", link_text: "", url: "" }, site_header: require("./builder.navigation").menusOf(source.screen, "site_header"), site_footer: require("./builder.navigation").menusOf(source.screen, "site_footer") });
+  return response.success(res, "Site menus fetched.", "builder_menus", { footer_settings: require("./builder.navigation").footerDefaults(source.screen), notice: source.screen.top_bar ?? { enabled: false, text: "", link_text: "", url: "" }, site_header: require("./builder.navigation").menusOf(source.screen, "site_header"), site_footer: require("./builder.navigation").menusOf(source.screen, "site_footer") });
 };
 const blockCatalogue = (_req, res) => response.success(res, "Block settings fetched.", "builder_blocks", editorBlocks);
 const layoutTemplates = (_req, res) => response.success(res, "Page templates fetched.", "builder_templates", require("./builder.templates").catalogue);

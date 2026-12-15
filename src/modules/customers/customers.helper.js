@@ -17,6 +17,8 @@
 const { dayOrNull } = require("../../helpers/db-date.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { queries } = require("./customers.queries");
+const { registrationUrl } = require("./customers.overview");
+const { futurePage } = require("./customers.upcoming");
 const { CRON_TYPES, CRON_TYPE_IDS, typeLabel } = require("./customers.messages");
 const laravel = require("../../services/laravel.service");
 const { identity } = require("../../services/identity.service");
@@ -100,6 +102,8 @@ const identityNotice = (lookup, revealed = true) => (!revealed || lookup.ok ? nu
 const toFilters = async (q, revealed = true) => {
   const filters = {
     status: q.status,
+    user_status: q.user_status,
+    space_status: q.space_status,
     verified: q.verified,
     account_type: q.account_type,
     user_type: q.user_type,
@@ -115,29 +119,35 @@ const toFilters = async (q, revealed = true) => {
     search: q.search ? q.search.trim() : "",
   };
   let notice = null;
+  // An explicit account number needs only the primary key. Keep phone numbers on the contact search path.
+  if (/^#[1-9]\d{0,9}$/.test(filters.search) || (q.overview && /^[1-9]\d{7}$/.test(filters.search))) {
+    filters.account_id = Number(filters.search.replace(/^#/, ""));
+    return { filters, notice };
+  }
   /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
      surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). */
   if (filters.search.length >= 2) {
     if (identity.available()) {
       /* Any PART of an email, surname or mobile (the decrypted search index), any case. */
-      const whole = await identity.search(filters.search, { names: true });
+      const whole = await identity.search(filters.search, { names: true, bounded: true });
       if (!whole.ok) notice = "Search by email, mobile or surname is not available right now - showing matches by name and ID only.";
       else {
         if (whole.partial) notice = "Email and surname search is temporarily unavailable. Showing available matches.";
         filters.search_ids = whole.ids;
         /* "Sarah O'Brien": every word must match the first name (main table) or the surname / email / mobile (index). */
         const words = filters.search.split(/\s+/).filter((w) => w.length >= 2);
-        if (words.length >= 2 && !/^[\d\s()+-]+$/.test(filters.search)) {
+        // The identity service already intersects every word. Legacy consumers also request the individual matches.
+        if (!q.overview && words.length >= 2 && !/^[\d\s()+-]+$/.test(filters.search)) {
           filters.search_words = [];
           for (const w of words.slice(0, 5)) {
-            const part = await identity.search(w, { names: true });
+            const part = await identity.search(w, { names: true, bounded: true });
             filters.search_words.push({ word: w, ids: part.ok ? part.ids : [] });
           }
         }
       }
     } else {
       /* Without the store only the Laravel service's WHOLE-value lookup is possible. */
-      const found = await laravel.searchUsers(filters.search);
+      const found = await laravel.searchUsers(filters.search.toLowerCase());
       if (found.ok) filters.search_ids = found.ids;
       notice = found.ok
         ? "Search by email, mobile or surname is not set up yet (LARAVEL_BASE_URL in the admin's .env)."
@@ -155,15 +165,20 @@ const toFilters = async (q, revealed = true) => {
  * @param {object} q - The validated query.
  * @param {object} paging - parseListQuery's paging.
  * @param {boolean} [revealed=true] - The session has entered its access code.
+ * @param {object|null} [access=null] - Approved overview fields, or null on the original list.
  * @returns {Promise<object>} The rows, paging, identity_revealed / identity_pending and any notice.
  */
-const list = async (q, paging, revealed = true) => {
+const list = async (q, paging, revealed = true, access = null) => {
   const { filters, notice } = await toFilters(q, revealed);
-  const { rows, total } = await queries.list(filters, paging);
-  const lookup = revealed ? await identity.forList(rows.map((r) => r.id)) : null;
+  const { rows, total, summary } = await queries.list(filters, paging, access);
+  const [lookup, details] = await Promise.all([
+    revealed ? identity.forList(rows.map((r) => r.id)) : null,
+    access ? queries.overviewDetails(rows, access) : null,
+  ]);
   const row = (r) => (showsReal(revealed, lookup, r.id) ? shape(r, lookup, true) : { ...shape(r, null, false), identity: isPending(revealed, lookup, r.id) ? "pending" : "masked" });
   return {
-    rows: rows.map(row),
+    rows: rows.map(r => details ? { ...row(r), ...details.get(Number(r.id)) } : row(r)),
+    ...(access ? { summary, registration_url: registrationUrl(access) } : {}),
     total,
     page: paging.page,
     perPage: paging.perPage,
@@ -171,6 +186,20 @@ const list = async (q, paging, revealed = true) => {
     notice: [notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(" ") || null,
   };
 };
+
+/**
+ * Refuses out-of-scope records before reading any visits.
+ *
+ * @param {number} id - The customer ID.
+ * @param {object} query - The validated booking role, optional space and pagination.
+ * @returns {Promise<object>} A page of visits or a missing record response.
+ */
+async function upcoming(id, query) {
+  if (!await queries.upcomingScope(id, query)) return fail(404, "not_found", "That customer or space does not exist.");
+  const result = await futurePage(id, query);
+  if (!result) return fail(503, "too_slow", "There are too many visits to preview right now. Choose a single space or filter by date in Bookings.");
+  return ok("Upcoming bookings", "customer_upcoming", result);
+}
 
 const getOne = async (id, revealed = true) => {
   const u = await queries.one(id);
@@ -422,11 +451,16 @@ const writeExport = async (res, prepared, actor, isClosed) => {
   }
   res.end();
   const cancelled = !stopped && isClosed() && written < total;
+  // An audit may outlive the identity access window. Keep counts, never a typed name, email or phone.
+  const { search, search_ids, search_words, account_id, ...safeFilters } = filters;
   await log.writeActivity({
     user: actor.user,
     logType: "Customers exported",
     description: `Customers exported to CSV with ${revealed ? "REAL" : "masked"} contact details: ${written} of ${total} rows${stopped ? " (stopped early)" : cancelled ? " (download cancelled)" : ""}`,
-    newData: { filters: { ...filters, search_ids: filters.search_ids ? filters.search_ids.length : undefined }, rows: written, real_details: revealed },
+    newData: {
+      filters: { ...safeFilters, searched: Boolean(search || account_id), search_ids: search_ids?.length, search_words: search_words?.length },
+      rows: written, real_details: revealed,
+    },
   });
   return written;
 };
@@ -569,6 +603,7 @@ const restoreCustomer = async (id, actor) => {
 
 module.exports = {
   list,
+  upcoming,
   getOne,
   setFlags,
   bulk,

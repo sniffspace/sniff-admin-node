@@ -1,6 +1,5 @@
 // Page manager (owner, 2026-12-08): the app content pages an admin may change here. The owner's
-// list - the 10 content pages and the support and legal pages - without the Guest Injury Incident
-// Report and its thank-you page, which are a form, not words to edit.
+// list includes shared wording for functional screens. The incident form and its confirmation use one source.
 //
 // `file` is the page's own file under sniff-node/src/data (the admin reads it through sniff-node's
 // /api/page-source/<key>, never from disk); `key` is the screen key sniff-node serves it under;
@@ -36,6 +35,12 @@ const PAGES = Object.freeze(
     ["sitemap", "page/sitemap.json", "Sitemap", "Site pages", "/sitemap"],
     ["subscription_success", "page/subscription-success.json", "Subscription confirmation", "Site pages", "/subscription-success"],
     ["not_found", "page/not-found.json", "Page not found", "Site pages", "/not-found"],
+    ["find_space", "page/find-a-space.json", "Find a Space", "Site pages", "/find-a-space"],
+    ["space_details", "page/space-details.json", "Space details", "Site pages", "/space-details"],
+    ["egift_card", "page/e-gift-card.json", "Buy an eGift Card", "Site pages", "/buy-an-e-giftcard"],
+    ["gift_card_view", "page/gift-card-view.json", "View a gift card", "Site pages", "/gift-card"],
+    ["guest_injury_incident_report", "page/guest-injury-incident-report.json", "Guest Injury Incident Report and confirmation", "Site pages", "/guest-injury-incident-report"],
+    ["promotional", "myaccount/promotional.json", "Promotional registration", "Site pages", "/promotional"],
   ].map(([key, file, name, group, path]) => Object.freeze({ key, file, name, group, path }))
 );
 

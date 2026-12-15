@@ -43,6 +43,53 @@ transactionsRouter.get(
 transactionsRouter.get("/export.csv", requirePermission("finance.export"), validate(v.transactionsExport, "query"), controller.transactionsExportCsv);
 
 transactionsRouter.get("/guests", requirePermission("finance.view"), validate(v.guestTransactionsList, "query"), controller.guestTransactions);
+transactionsRouter.get("/ss-bank", requirePermission("finance.view"), validate(v.ssBankQuery, "query"), controller.ssBank);
+/**
+ * @swagger
+ * /api/transactions/ss-bank/sync/status:
+ *   get:
+ *     summary: Read the current worker state and counts without starting a sync
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Local progress or an external worker indicator }
+ *       403: { description: Finance access required }
+ *       503: { description: Could not check the worker }
+ * /api/transactions/ss-bank/sync/start:
+ *   post:
+ *     summary: Start or resume the settlement queue with finance.view and finance.adjust
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       202: { description: The new or already active job }
+ *       400: { description: The request must be empty }
+ *       403: { description: Adjustment access required }
+ *       503: { description: Sync unavailable }
+ * /api/transactions/ss-bank/sync/stop:
+ *   post:
+ *     summary: Ask the current job to stop after its active batch
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { type: object, required: [job_id], properties: { job_id: { type: string, format: uuid } } }
+ *     responses:
+ *       202: { description: Stop requested }
+ *       400: { description: Invalid job ID }
+ *       403: { description: Adjustment access required }
+ *       409: { description: The job is no longer active on this worker }
+ */
+transactionsRouter.get("/ss-bank/sync/status", requirePermission("finance.view"), validate(v.ssBankQuery, "query"), controller.bankJobStatus);
+transactionsRouter.post("/ss-bank/sync/start", requirePermission("finance.view", "finance.adjust"),
+  validate(v.ssBankQuery, "query"), validate(v.ssBankQuery, "body"), controller.bankJobStart);
+transactionsRouter.post("/ss-bank/sync/stop", requirePermission("finance.view", "finance.adjust"),
+  validate(v.ssBankQuery, "query"), validate(v.ssBankStop, "body"), controller.bankJobStop);
+transactionsRouter.post(
+  "/ss-bank/sync",
+  requirePermission("finance.view", "finance.adjust"),
+  validate(v.ssBankQuery, "query"),
+  validate(v.ssBankQuery, "body"),
+  controller.syncBank,
+);
 transactionsRouter.post("/:id/correction", requirePermission("finance.view", "finance.adjust"), validate(v.transactionId, "params"), validate(v.correction, "body"), controller.correctTransaction);
 
 /* ---------------- /api/sniffbank ---------------- */

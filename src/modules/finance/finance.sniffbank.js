@@ -27,11 +27,9 @@ const { identity } = require("../../services/identity.service");
 const gateway = require("../../services/gateway.service");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { ledgerKey } = require("../bookings/bookings.helper");
-const { ok, fail, hint, cents, dollars, insertIdOf, Refused, isoOf, dayOf, escapeLike } = require("./finance.helper");
+const { ok, fail, hint, cents, dollars, insertIdOf, Refused, isoOf, dayOf, escapeLike, CREDIT_SNIFFSPACE, creditForBooking } = require("./finance.helper");
 
 /* Live's own words (read from live's wallet history 2026-10-25). */
-const CREDIT_SNIFFSPACE = "Credit by Sniffspace";
-const creditForBooking = (code) => `Sniffspace Credit - booking cancellation for ID ${code}`;
 const TRANSFERS = Object.freeze({
   bank: { label: "Bank transfer", description: "Sniffspace transferred the balance to your bank account" },
   paypal: { label: "PayPal", description: "Sniffspace transferred the balance to your paypal account" },

@@ -43,14 +43,17 @@ const summary = Joi.object({
       return value;
     });
 
+const overview = Joi.string().valid('0', '1').messages({ 'any.only': 'Overview must be 0 or 1.' });
+const report = summary.keys({ overview });
 const annualIncome = Joi.object({
   year: Joi.number().integer().min(2015).max(2100).messages({
     'number.base': 'Year must be a number.', 'number.min': 'Choose a year from 2015.', 'number.max': 'Choose a year up to 2100.',
   }),
   state,
   refresh,
+  overview,
 });
-const income = Joi.alternatives().conditional(Joi.object({ period: Joi.exist() }).unknown(), { then: summary, otherwise: annualIncome });
+const income = Joi.alternatives().conditional(Joi.object({ period: Joi.exist() }).unknown(), { then: report, otherwise: annualIncome });
 
 const { listQuerySchema } = require('../../helpers/pagination.helper');
 const mapRecords = summary.concat(listQuerySchema()).keys({
@@ -60,4 +63,4 @@ const mapRecords = summary.concat(listQuerySchema()).keys({
   unlocated: Joi.string().valid('1'),
 }).oxor('pin', 'unlocated');
 
-module.exports = { day, isRealDay, summary, income, mapRecords };
+module.exports = { day, isRealDay, summary, report, income, mapRecords };

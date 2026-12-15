@@ -9,6 +9,7 @@
 // when the record it points at can be proven. Anything else is shown as the number it is.
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const q = require("./logs.queries");
+const { screenText } = require("./logs.diagnostics");
 
 /* The start of what an API call stored: enough to hold the address and the fields sent, which is
    where the number came from. Read for API entries only, and never shown to anybody. */
@@ -43,7 +44,7 @@ const rowIdOf300 = (number) => Number(/^300([1-9]\d*)$/.exec(String(number))?.[1
 /** The row id inside a booking code ("500" + row id), or 0. */
 const rowIdOf500 = (number) => Number(/^500([1-9]\d*)$/.exec(String(number))?.[1] || 0);
 const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-const shown = (text) => toDisplayText(text, { singleLine: true }).slice(0, 120);
+const shown = (text) => screenText(toDisplayText(text, { singleLine: true })).slice(0, 120);
 
 /**
  * Reads, from the entry alone, what kind of record its number names and how sure that is.

@@ -27,55 +27,87 @@ const isAdminRole = (role) => Boolean(role && ADMIN_LEVELS.includes(role.access_
 
 const allRoles = () => models.Roll.findAll({ attributes: ["id", "name", "access_level", "access_type", "created_date", "updated_date"] });
 
-const grantedActionsFor = async (rollId) => {
-  const links = await models.RollAction.findAll({ where: { roll_id: rollId }, attributes: ["action_id"], raw: true });
-  const ids = [...new Set(links.map((l) => l.action_id))];
-  if (!ids.length) return [];
-  return models.ModuleAction.findAll({ where: { id: ids }, attributes: ["id", "module_key", "action"], raw: true });
+/**
+ * Fetches the effective permissions for each role with one grant read and one action read.
+ * @param {object[]} roles - Admin roles on this screen.
+ * @returns {Promise<object>} Permissions by role and the actions this installation supports.
+ */
+const roleAccess = async (roles) => {
+  const ids = roles.filter(role => role.access_type !== "all").map(role => role.id);
+  const [links, actions] = await Promise.all([
+    ids.length ? models.RollAction.findAll({ where: { roll_id: ids }, attributes: ["roll_id", "action_id"], raw: true }) : [],
+    models.ModuleAction.findAll({ attributes: ["id", "module_key", "action"], raw: true }),
+  ]);
+  const byId = new Map(actions.map(action => [String(action.id), action]));
+  const grants = new Map(roles.map(role => [String(role.id), []]));
+  for (const link of links) {
+    const action = byId.get(String(link.action_id));
+    if (action) grants.get(String(link.roll_id))?.push(action);
+  }
+  const available = new Set(actions.map(a => pairKey(a.module_key, a.action)));
+  return {
+    permissions: new Map(roles.map(role => [String(role.id), permissionsForRole(role, grants.get(String(role.id)))])),
+    catalogue: PERMISSIONS.map(key => ({
+      key,
+      assignable: ACTIONS[key].some(([m, a]) => available.has(pairKey(m, a))),
+      full_access_only: ACTIONS[key].length === 0,
+    })),
+  };
 };
 
-const describeRole = async (role, userCounts) => {
-  const granted = role.access_type === "all" ? [] : await grantedActionsFor(role.id);
-  return {
+/**
+ * Builds the same summary for the list, editor and saved role.
+ * @param {object[]} roles - Roles visible in the admin.
+ * @returns {Promise<object>} Roles with exact non-deleted member counts and the current catalogue.
+ */
+const describeRoles = async (roles) => {
+  const [{ permissions, catalogue }, totals] = await Promise.all([
+    roleAccess(roles),
+    roles.length ? models.User.count({ where: { roll_id: roles.map(r => r.id), is_deleted: "0" }, group: ["roll_id"] }) : [],
+  ]);
+  const counts = new Map(totals.map(row => [String(row.roll_id), Number(row.count)]));
+  const rows = roles.map(role => ({
     id: role.id,
     name: role.name,
     access_level: role.access_level,
     access_type: role.access_type,
     full_access: role.access_type === "all",
-    permissions: permissionsForRole(role, granted),
-    users: userCounts.get(String(role.id)) || 0,
+    permissions: permissions.get(String(role.id)),
+    users: counts.get(String(role.id)) || 0,
     updated_date: role.updated_date || null,
-  };
+  }));
+  return { rows, catalogue };
 };
-
-const countUsersByRole = async (roleIds) => {
-  const counts = new Map();
-  for (const id of roleIds) {
-    counts.set(String(id), await models.User.count({ where: { roll_id: id, is_deleted: "0" } }));
-  }
-  return counts;
-};
-
-/** The permission catalogue the matrix screen draws: key, whether a narrow role may hold it. */
-const catalogue = () =>
-  PERMISSIONS.map((key) => ({ key, assignable: isMapped(key), myadmin_actions: ACTIONS[key].map(([m, a]) => `${m}/${a}`) }));
-
-/* ---------------- roles ---------------- */
 
 const listRoles = async () => {
   const roles = (await allRoles()).filter(isAdminRole).sort((a, b) => a.id - b.id);
-  const counts = await countUsersByRole(roles.map((r) => r.id));
-  const rows = [];
-  for (const role of roles) rows.push(await describeRole(role, counts));
-  return ok("Roles", "role_list", { rows, catalogue: catalogue() });
+  return ok("Roles", "role_list", await describeRoles(roles));
 };
 
 const getRole = async (id) => {
   const role = await models.Roll.findByPk(id);
-  if (!role || !isAdminRole(role)) return fail(404, "not_found", "That role does not exist.");
-  const counts = await countUsersByRole([role.id]);
-  return ok("Role", "role", { role: await describeRole(role, counts), catalogue: catalogue() });
+  if (!isAdminRole(role)) return fail(404, "not_found", "That role does not exist.");
+  const { rows, catalogue } = await describeRoles([role]);
+  return ok("Role", "role", { role: rows[0], catalogue });
 };
+
+/**
+ * Checks the current session's authority over the target and any new rights.
+ * @param {object} admin - Actor resolved by the session middleware.
+ * @param {object[]} roles - Current or proposed admin roles.
+ * @param {string[]} requested - Additional permissions being granted.
+ * @returns {Promise<boolean>} Whether the actor holds all the affected permissions.
+ */
+const mayManage = async (admin, roles, requested = []) => {
+  const held = new Set(admin.permissions || []);
+  if (PERMISSIONS.every(key => held.has(key))) return true;
+  if (requested.some(key => !held.has(key)) || roles.some(role => role.access_type === "all")) return false;
+  if (!roles.length) return true;
+  const { permissions } = await roleAccess(roles);
+  return roles.every(role => permissions.get(String(role.id)).every(key => held.has(key)));
+};
+
+const outsideRole = () => fail(403, "permission", "You can only manage roles and permissions that your own role includes.");
 
 const nameTaken = async (name, exceptId = null) => {
   const wanted = name.trim().toLowerCase();
@@ -87,6 +119,7 @@ const createRole = async ({ name, permissions = [] }, admin) => {
   const unassignable = permissions.filter((p) => !isMapped(p));
   if (unassignable.length) return fail(400, "validation", unassignableMessage(unassignable), { field: "permissions", permissions: unassignable });
 
+  if (!(await mayManage(admin, [], permissions))) return outsideRole();
   const now = siteNow();
   const role = await models.tx.run(async (transaction) => {
     // Same row myAdmin's access_edit creates: an admin-level role with a selected list.
@@ -104,7 +137,7 @@ const createRole = async ({ name, permissions = [] }, admin) => {
 };
 
 const unassignableMessage = (keys) =>
-  `${keys.join(", ")} ${keys.length === 1 ? "is" : "are"} only available to full-access roles - the old admin has no matching action to grant.`;
+  `${keys.join(", ")} ${keys.length === 1 ? "is" : "are"} only available to full-access roles.`;
 
 /** Rewrites only the managed action rows of a role; everything else it holds is kept. */
 const writeGrants = async (rollId, permissions, transaction) => {
@@ -122,11 +155,11 @@ const updateRole = async (id, { name, permissions, full_access: fullAccess }, ad
   const role = await models.Roll.findByPk(id);
   if (!role || !isAdminRole(role)) return fail(404, "not_found", "That role does not exist.");
   if (role.access_type === "exclude") {
-    return fail(409, "unsupported", "This role uses an exclude list. Edit it in the old admin, or set it to full access here.");
+    return fail(409, "unsupported", "This role has custom access rules. You can view its permissions here.");
   }
   if (name !== undefined && (await nameTaken(name, role.id))) return fail(409, "duplicate", `A role named “${name}” already exists.`);
 
-  const before = await describeRole(role, new Map());
+  const before = { name: role.name, full_access: role.access_type === "all", permissions: (await roleAccess([role])).permissions.get(String(role.id)) };
   const nextFull = fullAccess === undefined ? role.access_type === "all" : Boolean(fullAccess);
   const nextPermissions = nextFull ? [...PERMISSIONS] : permissions !== undefined ? permissions : before.permissions;
 
@@ -135,9 +168,11 @@ const updateRole = async (id, { name, permissions, full_access: fullAccess }, ad
     if (unassignable.length) return fail(400, "validation", unassignableMessage(unassignable), { field: "permissions", permissions: unassignable });
   }
 
-  // Self-lockout: the role you are signed in with must keep the power to edit roles.
-  if (String(role.id) === String(admin.role.id) && !nextPermissions.includes("roles.edit")) {
-    return fail(409, "self_lockout", "You cannot remove “roles.edit” from your own role - you would lock yourself out. Ask another administrator.");
+  if (!(await mayManage(admin, [role], nextPermissions))) return outsideRole();
+
+  // Editing requires both the list and the editor.
+  if (String(role.id) === String(admin.role.id) && (!nextPermissions.includes("roles.edit") || !nextPermissions.includes("admins.view"))) {
+    return fail(409, "self_lockout", "Your own role needs access to admin users and roles, and permission to edit roles.");
   }
   // Never leave the site without a full-access admin.
   if (role.access_type === "all" && !nextFull && (await activeFullAccessAdmins(role.id)) === 0) {
@@ -152,7 +187,7 @@ const updateRole = async (id, { name, permissions, full_access: fullAccess }, ad
     if (!nextFull) await writeGrants(role.id, nextPermissions, transaction);
   });
 
-  const after = (await getRole(role.id)).data.role;
+  const { role: after, catalogue } = (await getRole(role.id)).data;
   await log.writeActivity({
     user: admin.user,
     logType: "Admin role updated",
@@ -160,24 +195,22 @@ const updateRole = async (id, { name, permissions, full_access: fullAccess }, ad
     oldData: { name: before.name, full_access: before.full_access, permissions: before.permissions },
     newData: { name: after.name, full_access: after.full_access, permissions: after.permissions },
   });
-  return ok(`Role “${after.name}” has been saved.`, "role_saved", { role: after, catalogue: catalogue() });
+  return ok(`Role “${after.name}” has been saved.`, "role_saved", { role: after, catalogue });
 };
 
 /** Active, not deleted admins whose role is full access, not counting `exceptRoleId`. */
 const activeFullAccessAdmins = async (exceptRoleId = null, exceptUserId = null) => {
   const roles = (await allRoles()).filter((r) => r.access_type === "all" && isAdminRole(r) && String(r.id) !== String(exceptRoleId));
-  let total = 0;
-  for (const role of roles) {
-    const users = await models.User.findAll({ where: { roll_id: role.id, active: "1", is_deleted: "0" }, attributes: ["id"], raw: true });
-    total += users.filter((u) => String(u.id) !== String(exceptUserId)).length;
-  }
-  return total;
+  if (!roles.length) return 0;
+  const users = await models.User.findAll({ where: { roll_id: roles.map(r => r.id), active: "1", is_deleted: "0" }, attributes: ["id"], raw: true });
+  return users.filter(user => String(user.id) !== String(exceptUserId)).length;
 };
 
 const deleteRole = async (id, admin) => {
   const role = await models.Roll.findByPk(id);
   if (!role || !isAdminRole(role)) return fail(404, "not_found", "That role does not exist.");
   if (role.access_type === "all") return fail(409, "protected", "A full-access role cannot be deleted.");
+  if (!(await mayManage(admin, [role]))) return outsideRole();
   const holders = await models.User.count({ where: { roll_id: role.id, is_deleted: "0" } });
   if (holders > 0) {
     return fail(409, "in_use", `“${role.name}” is held by ${holders} ${holders === 1 ? "person" : "people"}. Move them to another role first.`, { users: holders });
@@ -297,6 +330,7 @@ const updateAdmin = async (id, changes, admin, revealed = false) => {
     return fail(409, "last_full_access", "This is the last active full-access administrator. Give someone else full access first.");
   }
 
+  if (!(await mayManage(admin, currentRole === nextRole ? [currentRole] : [currentRole, nextRole]))) return outsideRole();
   const fields = {};
   if (changes.roll_id !== undefined) fields.roll_id = Number(changes.roll_id);
   if (changes.active !== undefined) fields.active = changes.active;
@@ -332,6 +366,7 @@ const grantAdmin = async ({ user_id: userId, roll_id: rollId }, admin, revealed 
   const role = rolesById.get(String(rollId));
   if (!isAdminRole(role)) return fail(400, "validation", "Choose one of the admin roles.", { field: "roll_id" });
 
+  if (!(await mayManage(admin, [role]))) return outsideRole();
   await models.User.update({ roll_id: role.id }, { where: { id: target.id } });
   await log.writeActivity({
     user: admin.user,
@@ -355,6 +390,7 @@ const revokeAdmin = async (id, admin) => {
   if (currentRole.access_type === "all" && String(target.active) === "1" && (await activeFullAccessAdmins(null, target.id)) === 0) {
     return fail(409, "last_full_access", "This is the last active full-access administrator. Give someone else full access first.");
   }
+  if (!(await mayManage(admin, [currentRole]))) return outsideRole();
   const customerRole = roles.find((r) => r.access_level === "front");
   if (!customerRole) return fail(500, "system_error", "The customer role could not be found.");
 
@@ -380,7 +416,9 @@ const endAdminSessions = async (userId) => {
 
 const signOutEverywhere = async (id, admin) => {
   const target = await loadAdminTarget(id);
-  if (!target) return fail(404, "not_found", "That admin user does not exist.");
+  const role = target && await models.Roll.findByPk(target.roll_id);
+  if (!isAdminRole(role)) return fail(404, "not_found", "That admin user does not exist.");
+  if (!(await mayManage(admin, [role]))) return outsideRole();
   const ended = await endAdminSessions(target.id);
   await log.writeActivity({ user: admin.user, logType: "Admin sessions ended", description: `${ended} admin session(s) of account ${target.id} ended` });
   return ok(ended ? `${ended} ${ended === 1 ? "session has" : "sessions have"} been ended.` : "There were no open sessions.", "sessions_ended", { ended });

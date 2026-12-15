@@ -11,7 +11,7 @@ const answer = (res, result) =>
     : response.error(res, result.message, result.code, result.type, result.data);
 
 /* Who did it: the session's role (for self-protection) and the masked dtm_user row (for the log). */
-const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
+const actor = (req) => ({ id: req.admin.id, role: req.admin.role, permissions: req.admin.permissions, user: req.adminUser });
 const idOf = (req) => Number(req.params.id);
 /* CHANGE-2820 - real admin email / surname only after the access code. */
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);

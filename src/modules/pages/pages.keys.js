@@ -5,6 +5,22 @@
 /* The words an admin may change, by key, with the label the editor shows. */
 const TEXT_LABELS = Object.freeze({
   title: "Title",
+  primary_cta: "Banner button",
+  hosting_works: "Hosting steps heading",
+  successful_hosts: "Host stories heading",
+  happy_place: "Host benefits heading",
+  yard: "Yard checklist heading",
+  seeking: "Space types heading",
+  choose_host: "Sharing options heading",
+  trust_safety: "Safety heading",
+  faq: "Questions heading",
+  eyebrow: "Introduction above the heading",
+  cta: "Button wording",
+  cta_label: "Closing button",
+  mobile_body: "Body on phones",
+  mobile_text: "Text on phones",
+  mobile_subtitle: "Subtitle on phones",
+  read_more_label: "Read more link",
   search_title: "Banner heading (computers)",
   mobile_search_title: "Banner heading (phones)",
   search_subtitle: "Banner description",
@@ -57,19 +73,20 @@ const TEXT_LABELS = Object.freeze({
 });
 /* The pictures, by key. */
 const PICTURE_LABELS = Object.freeze({
-  icon_url: "Card picture",
+  icon_url: "Icon",
   image: "Picture",
   desktop_background_image: "Background picture (computers)",
   mobile_background_image: "Background picture (phones)",
   web_background_image: "Background picture (wide web screens)",
   final_image: "Last step picture",
+  video_placeholder_image: "Video preview picture",
 });
 /* Keys the app never draws when the first key stands beside them: the top banner shows
    `locked_description` on every screen size and ignores the others, so offering them would give the
    admin a box whose changes never reach the app (BUG, 8 Dec 2026). */
 const SHADOWED_BY = Object.freeze({ locked_description: Object.freeze(["description", "desktop_description", "mobile_description"]) });
 /* Words of the page itself (not of a section), by key. */
-const PAGE_LABELS = Object.freeze({ mobile_header_title: "Title in the phone's top bar", code_label: "Error code", title: "Page title", description: "Description", help_intro: "Help introduction" });
+const PAGE_LABELS = Object.freeze({ mobile_header_title: "Title in the phone's top bar", code_label: "Error code", primary_action: "Main button", secondary_action: "Second button", title: "Page title", description: "Description", help_intro: "Help introduction" });
 /* Link addresses, by key. */
 const LINK_LABELS = Object.freeze({ link_url: "Link address" });
 const MAX_LINK = 500;

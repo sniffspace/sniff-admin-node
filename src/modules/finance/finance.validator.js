@@ -138,4 +138,6 @@ const correction = Joi.object({
   amount_cents: Joi.when("mode",{is:"edit",then:centsOf("The amount",MAX_ENTRY_CENTS),otherwise:Joi.forbidden()}),
   description: Joi.when("mode",{is:"edit",then:freeText("The description",255).min(1).required(),otherwise:Joi.forbidden()}),
 });
-module.exports = { correction, transactionId:Joi.object({id:idOf("transaction").required()}), payoutsList, payoutsExport, hostParam, monthQuery, markPaid, markPaidMany, transactionsList, transactionsExport: transactionsList, guestsList, movementsList, guestTransactionsList, guestParam, guestQuery, bankingBookingParam, bankingBookingQuery, credit, transfer, feeQuery, guestsExport, MAX_ENTRY_CENTS };
+const ssBankQuery = Joi.object({}).unknown(false);
+const ssBankStop = Joi.object({ job_id: Joi.string().guid({ version: ["uuidv4"] }).required() }).unknown(false);
+module.exports = { ssBankStop, ssBankQuery, correction, transactionId:Joi.object({id:idOf("transaction").required()}), payoutsList, payoutsExport, hostParam, monthQuery, markPaid, markPaidMany, transactionsList, transactionsExport: transactionsList, guestsList, movementsList, guestTransactionsList, guestParam, guestQuery, bankingBookingParam, bankingBookingQuery, credit, transfer, feeQuery, guestsExport, MAX_ENTRY_CENTS };

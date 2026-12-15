@@ -9,6 +9,17 @@ const ok = (message, type, data) => ({ status: "1", code: 200, type, message, da
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
 const hint = () => `/*+ MAX_EXECUTION_TIME(${positiveInt(process.env.LIST_QUERY_TIMEOUT_MS, 8000)}) */`;
 
+/* Only these platform-issued credits affect SS Bank. Ordinary cancellation refunds have a different description. */
+const CREDIT_SNIFFSPACE = "Credit by Sniffspace";
+
+/**
+ * Uses the same platform credit description when recording and reporting a cancellation.
+ *
+ * @param {string} code - The booking code.
+ * @returns {string} The guest ledger description.
+ */
+const creditForBooking = (code) => `Sniffspace Credit - booking cancellation for ID ${code}`;
+
 /** A stored DECIMAL as whole cents; money is added up in cents, never in floats. */
 const cents = (v) => {
   if (v === null || v === undefined || v === "") return 0;
@@ -106,4 +117,4 @@ const siteWallIso = (v) => {
 
 const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-module.exports = { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, MONTHS, monthWindow, thisMonth, previousMonth, isFuture, fingerprint, isoOf, dayOf, siteWallIso, escapeLike };
+module.exports = { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, MONTHS, monthWindow, thisMonth, previousMonth, isFuture, fingerprint, isoOf, dayOf, siteWallIso, escapeLike, CREDIT_SNIFFSPACE, creditForBooking };

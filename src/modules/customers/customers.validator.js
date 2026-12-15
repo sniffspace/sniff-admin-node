@@ -1,5 +1,5 @@
 const Joi = require("joi");
-const { listQuerySchema } = require("../../helpers/pagination.helper");
+const { listQuerySchema, MAX_PAGE } = require("../../helpers/pagination.helper");
 const { day } = require("../dashboard/dashboard.validator");
 const { STATE_CODES } = require("../dashboard/dashboard.helper");
 const { SORTS } = require("./customers.queries");
@@ -23,6 +23,9 @@ module.exports = {
   }),
   list: listQuerySchema(Object.keys(SORTS))
     .keys({
+      overview: Joi.string().valid("1"),
+      user_status: Joi.string().valid("verified", "unverified", "suspended", "deleted"),
+      space_status: Joi.string().valid("active", "disabled", "none"),
       status: Joi.string().valid("active", "deactivated", "deleted").messages({ "any.only": "Status must be active, deactivated or deleted." }),
       verified: flag("Verified"),
       account_type: many(["dog", "space", "both", "none"], "Account type"),
@@ -43,6 +46,15 @@ module.exports = {
       if (v.never_signed_in && (v.login_from || v.login_to)) return helpers.message("Choose either “never signed in” or a last sign-in range, not both.");
       return v;
     }),
+  upcoming: Joi.object({
+    role: Joi.string().valid("host", "guest").required().messages({
+      "any.required": "Choose guest or host bookings.",
+      "any.only": "Choose guest or host bookings.",
+    }),
+    space_id: id("That space ID is not valid."),
+    page: Joi.number().integer().min(1).max(MAX_PAGE).default(1),
+    per_page: Joi.number().integer().min(1).max(25).default(5),
+  }),
   bulk: Joi.object({
     action: Joi.string().valid(...Object.keys(BULK)).required().messages({ "any.only": "Choose an action: activate or deactivate.", "any.required": "Choose an action." }),
     ids: Joi.array()

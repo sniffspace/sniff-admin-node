@@ -4,6 +4,8 @@ const response = require("../../helpers/response.helper");
 const { parseListQuery } = require("../../helpers/pagination.helper");
 const helper = require("./customers.helper");
 const { SORTS } = require("./customers.queries");
+const overview = require("./customers.overview");
+const { outOfTime } = require("../logs/logs.queries");
 const edit = require("./customers.edit");
 const account = require("./customers.account");
 const identityAccess = require("../../services/identity-access.service");
@@ -17,19 +19,47 @@ const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.admi
    are shown only then; otherwise every screen shows live's own masked copies. */
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
+/**
+ * Converts only confirmed database time limits into a retryable response.
+ *
+ * @param {Function} handler - A customer list, export or upcoming read.
+ * @returns {Function} The same handler with controlled timeout reporting.
+ */
+function timedRead(handler) {
+  return async (req, res) => {
+    try {
+      return await handler(req, res);
+    } catch (error) {
+      if (!outOfTime(error) && error.name !== "SequelizeConnectionAcquireTimeoutError") throw error;
+      return response.error(res, "The customer search took too long. Please narrow your filters or try again.", 503, "too_slow");
+    }
+  };
+}
+
 // GET /
 const list = async (req, res) => {
   const q = req.validQuery;
+  const access = overview.capabilities(req.admin.permissions);
+  if (overview.restricted(q, access)) return response.error(res, "Your role cannot use this filter or sort.", 403, "permission");
   const paging = parseListQuery(q, { sortable: Object.keys(SORTS), defaultSort: "id", defaultOrder: "desc" });
-  const result = await helper.list(q, paging, revealed(req));
-  return response.list(res, "Customers", "customer_list", {
-    rows: result.rows, total: result.total, page: result.page, perPage: result.perPage,
-    identity_revealed: result.identity_revealed, identity_pending: result.identity_pending, notice: result.notice,
-  });
+  const result = await helper.list(q, paging, revealed(req), q.overview ? access : null);
+  return response.list(res, "Customers", "customer_list", result);
 };
+
+/**
+ * Returns the requested page of confirmed visits for this guest or host.
+ *
+ * @param {object} req - The validated admin request.
+ * @param {object} res - The Express response.
+ * @returns {Promise<object>} The standard API envelope.
+ */
+const upcoming = async (req, res) => answer(res, await helper.upcoming(req.validParams.id, req.validQuery));
 
 // GET /export.csv
 const exportCsv = async (req, res) => {
+  if (overview.restricted(req.validQuery, overview.capabilities(req.admin.permissions))) {
+    return response.error(res, "Your role cannot use this filter or sort.", 403, "permission");
+  }
   const prepared = await helper.prepareExport(req.validQuery, EXPORT_MASKED);
   if (prepared.status !== "1") return answer(res, prepared);
   let closed = false;
@@ -45,8 +75,8 @@ const exportCsv = async (req, res) => {
   try {
     await helper.writeExport(res, prepared, actor(req), () => closed);
   } catch (error) {
-    console.error("[customers] export failed midway:", error.message);
-    if (!res.writableEnded) res.end();
+    if (!res.headersSent) throw error;
+    if (!res.writableEnded) res.end('\r\n"Export incomplete. Please narrow your filters or try again."\r\n');
   }
   return undefined;
 };
@@ -101,8 +131,9 @@ const addBank = async (req, res) => answer(res, await banks.addBank(req.validPar
 const updateBank = async (req, res) => answer(res, await banks.updateBank(req.validParams.id, req.validParams.bankId, req.validBody, actor(req)));
 
 module.exports = { requireBankAccess, addBank, updateBank,
-  list,
-  exportCsv,
+  list: timedRead(list),
+  upcoming: timedRead(upcoming),
+  exportCsv: timedRead(exportCsv),
   bulk,
   getOne,
   updateCustomer,

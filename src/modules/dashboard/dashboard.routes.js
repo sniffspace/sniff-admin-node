@@ -7,7 +7,20 @@ const controller = require("./dashboard.controller");
 const router = express.Router();
 router.use(requireAdmin, requirePermission("dashboard.view"));
 
-router.get("/", validate(v.summary, "query"), controller.summary);
+/**
+ * @swagger
+ * /api/dashboard:
+ *   get:
+ *     summary: Read dashboard counts and comparisons for a visit period and state
+ *     description: With overview=1, finance.view adds revenue, national bank and host payout counts. bookings.view adds the five newest bookings in scope. Supports last_7_days, this_month, last_month, last_30_days, this_quarter, this_year and custom dates.
+ *     responses:
+ *       200: { description: Dashboard with individual tile errors and nullable comparisons }
+ *       429: { description: Two other dashboard calculations are in progress }
+ *       400: { description: Invalid filters }
+ *       401: { description: Sign-in required }
+ *       403: { description: Dashboard access required }
+ */
+router.get("/", validate(v.report, "query"), controller.summary);
 
 /**
  * @swagger
@@ -21,6 +34,19 @@ router.get("/", validate(v.summary, "query"), controller.summary);
  */
 router.get('/options', controller.options);
 
+/**
+ * @swagger
+ * /api/dashboard/income:
+ *   get:
+ *     summary: Read monthly figures for a calendar year or filtered visit period
+ *     description: With overview=1, chart_months and totals include recorded processing fees in cents.
+ *     responses:
+ *       200: { description: Monthly completed bookings and earnings }
+ *       429: { description: Two other income calculations are in progress }
+ *       400: { description: Invalid filters }
+ *       401: { description: Sign-in required }
+ *       403: { description: Dashboard access required }
+ */
 router.get("/income", validate(v.income, "query"), controller.income);
 
 /**

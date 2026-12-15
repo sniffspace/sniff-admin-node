@@ -62,6 +62,30 @@ function checkHtml(field, raw) {
   return { html, text: pageHtml.toText(html, field.rendering), cleaned };
 }
 
+/**
+ * Normalises supported YouTube watch and share links to a single video URL.
+ *
+ * @param {string} value - A public HTTPS video address.
+ * @returns {string} A canonical watch URL, or an empty string for other destinations.
+ */
+function videoAddress(value) {
+  if (!/^https:\/\//i.test(value) || /[\s\\<>"']/.test(value)) return "";
+  try {
+    const url = new URL(value);
+    if (url.port || url.username || url.password) return "";
+    const host = url.hostname.replace(/^(?:www|m)\./, "");
+    const path = url.pathname.replace(/\/$/, "");
+    let id;
+    if (host === "youtu.be") id = path.slice(1);
+    else if (host === "youtube.com" && path === "/watch" && url.searchParams.getAll("v").length === 1) id = url.searchParams.get("v");
+    else if (host === "youtube.com") id = /^\/(?:embed|shorts|live)\/([^/]+)$/.exec(path)?.[1];
+    else if (host === "youtube-nocookie.com") id = /^\/embed\/([^/]+)$/.exec(path)?.[1];
+    return id && /^[\w-]{11}$/.test(id) ? "https://www.youtube.com/watch?v=" + id : "";
+  } catch {
+    return "";
+  }
+}
+
 const BAD_LINK = "A link address must start with https://, http://, mailto:, tel: or / (a page of this site).";
 
 /**
@@ -76,6 +100,14 @@ function checkLink(field, raw) {
   const value = typeof raw === "string" ? raw.trim() : "";
   if (!value) return field.required ? { error: field.empty || "Please enter the link address." } : { value };
   if (value.length > field.max) return { error: `A link address can be up to ${field.max} characters.` };
+  if (field.key === "youtube_url") {
+    const address = videoAddress(value);
+    return address ? { value: address } : { error: "Enter a link to a YouTube video, such as https://youtu.be/8FPianrBP3o." };
+  }
+  if (field.key === "route" || /\/(?:route|button_url)$/.test(field.path ?? "")) {
+    return require("../builder/builder.blocks").safeLink(value) && !/[<>"'`]/.test(value)
+      ? { value } : { error: "Use a page starting with /, an https:// link, #section, mailto: or tel:." };
+  }
   // eslint-disable-next-line no-control-regex
   if (/[\s<>"'`\\\u0000-\u001F\u007F]/.test(value) || !/^(?:https?:\/\/[^/]|mailto:[^/]|tel:[^/]|\/(?!\/))/i.test(value)) return { error: BAD_LINK };
   return placeholderError("A link address", value) || { value };

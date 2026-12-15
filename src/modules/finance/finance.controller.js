@@ -8,6 +8,7 @@ const payouts = require("./finance.payouts");
 const ledger = require("./finance.ledger");
 const sniffbank = require("./finance.sniffbank");
 const banking = require("./finance.banking");
+const ssBank = require("./finance.ss-bank");
 /* Lists, exports and pickers stay masked even after the access code, as in myAdmin (owner, 26 Nov 2026);
    a record's own page shows real details. */
 const LIST_MASKED = false;
@@ -23,7 +24,9 @@ const slowSafe = (handler, hint) => async (req, res) => {
   try {
     return await handler(req, res);
   } catch (error) {
-    if (TOO_SLOW.test(String(error && error.message))) return response.error(res, `This search took too long. ${hint}`, 503, "too_slow");
+    if (TOO_SLOW.test(String(error && error.message)) || error?.original?.code === "ER_QUERY_TIMEOUT" || error?.code === "ER_QUERY_TIMEOUT") {
+      return response.error(res, `This search took too long. ${hint}`, 503, "too_slow");
+    }
     throw error;
   }
 };
@@ -32,6 +35,27 @@ const listAnswer = (res, message, type, result, paging, extra = {}) =>
     rows: result.rows, total: result.total, page: paging.page, perPage: paging.perPage,
     notice: result.notice || null, identity_revealed: result.identity_revealed, ...extra,
   });
+/**
+ * Handles background reconciliation with a separate, read-only status request.
+ *
+ * @param {"start"|"stop"|"status"} action - The server-selected operation.
+ * @returns {Function} Authenticated Express handler.
+ */
+function bankJob(action) {
+  return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const jobs = require("./finance.sync-job");
+      if (action === "status") return response.success(res, "SS Bank progress", "ss_bank_job", await jobs.status());
+      const result = action === "start" ? await jobs.start(actor(req)) : jobs.stop(req.validBody.job_id, actor(req));
+      if (result.status !== "1") return answer(res, result);
+      return response.success(res, result.message, result.type, result.data, 202);
+    } catch {
+      return response.error(res, "Could not confirm the sync status. Refresh before trying again.", 503, "ss_bank_job_unavailable");
+    }
+  };
+}
+
 const sendCsv = (res, r) => {
   if (r.status !== "1") return answer(res, r);
   res.status(200);
@@ -166,6 +190,23 @@ module.exports = {
   payoutsMarkPaid,
   payoutsInvoiceFile,
   payoutsRemakeInvoice,
+  ssBank: slowSafe(async (_req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const data = await ssBank.ledger();
+    if (data.sync_available && data.sync_background) {
+      // Keep the ledger readable if the progress probe is temporarily unavailable.
+      const syncJob = await require("./finance.sync-job").status().catch(() => null);
+      return response.success(res, "SS Bank", "ss_bank", { ...data, sync_job: syncJob });
+    }
+    return response.success(res, "SS Bank", "ss_bank", data);
+  }, "No partial totals are shown. Please try loading SS Bank again in a moment."),
+  bankJobStart: bankJob("start"),
+  bankJobStatus: bankJob("status"),
+  bankJobStop: bankJob("stop"),
+  syncBank: async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    return answer(res, await ssBank.sync(actor(req)));
+  },
   guestTransactions: slowSafe(async (req, res) => {
     const q = req.validQuery;
     const paging = parseListQuery(q, { sortable: Object.keys(sniffbank.MOVEMENT_SORTS), defaultSort: "id", defaultOrder: "desc" });

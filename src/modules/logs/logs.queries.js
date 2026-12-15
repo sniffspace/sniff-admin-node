@@ -128,7 +128,9 @@ function buildWhere(q, win) {
     ["log_type", "log_type", "logType"], ["user_type", "user_type", "userType"],
   ]) {
     if (q[key] == null || q[key] === "") continue;
-    parts.push(`${column} = :${param}`);
+    /* Keep numeric keys and date ranges directly indexable. Only text predicates are folded. */
+    parts.push(key === "log_type" || key === "user_type"
+      ? `LOWER(${column}) = LOWER(:${param})` : `${column} = :${param}`);
     replacements[param] = q[key];
   }
   if (win) {
@@ -141,7 +143,7 @@ function buildWhere(q, win) {
      "cancelled ubed" both mean what they say. */
   searchTerms(q.search).forEach((term, i) => {
     const text = `search${i || ""}`;
-    const fields = ["description", "log_type", "user_name", "space_name"].map((column) => `${column} LIKE :${text} ESCAPE '!'`);
+    const fields = ["description", "log_type", "user_name", "space_name"].map((column) => `LOWER(${column}) LIKE LOWER(:${text}) ESCAPE '!'`);
     replacements[text] = `%${term.replace(/[!%_]/g, "!$&")}%`;
     const number = /^#?([1-9]\d{0,9})$/.exec(term);
     if (number && Number(number[1]) <= 2147483647) {

@@ -47,7 +47,14 @@ function install(seed = {}) {
       destroy: Model.destroy,
     };
     Model.findOne = async ({ where } = {}) => wrap(tables[name].find((r) => matches(r, where)));
-    Model.count = async ({ where } = {}) => tables[name].filter((r) => matches(r, where)).length;
+    Model.count = async ({ where, group } = {}) => {
+      const rows = tables[name].filter(r => matches(r, where));
+      if (!group) return rows.length;
+      const [field] = group;
+      const counts = new Map();
+      for (const row of rows) counts.set(row[field], (counts.get(row[field]) || 0) + 1);
+      return [...counts].map(([value, count]) => ({ [field]: value, count }));
+    };
     Model.bulkCreate = async (rows) => {
       const out = [];
       for (const values of rows) {

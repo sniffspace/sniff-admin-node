@@ -42,7 +42,7 @@ const call = async (url, options = {}) => {
     return { ok: false, status: 0, body: null, error: "blocked_in_tests" };
   }
   try {
-    const res = await transport.fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs()) });
+    const res = await transport.fetch(url, { ...options, signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs())]) : AbortSignal.timeout(timeoutMs()) });
     let body = null;
     try {
       body = await res.json();
@@ -66,7 +66,7 @@ const why = (provider, r) => {
 /* ---------------- Stripe ---------------- */
 
 const stripeKey = () => String(process.env.STRIPE_SECRET_KEY || "").trim();
-const stripeGet = (path) => call(`${STRIPE_API}${path}`, { headers: { Authorization: `Bearer ${stripeKey()}`, "Stripe-Version": STRIPE_VERSION } });
+const stripeGet = (path, signal) => call(`${STRIPE_API}${path}`, { signal, headers: { Authorization: `Bearer ${stripeKey()}`, "Stripe-Version": STRIPE_VERSION } });
 const feeFromBalanceTx = (bt) => (bt && typeof bt === "object" && Number.isInteger(bt.fee) ? bt.fee : null);
 
 const stripeIntentFee = async (intentId) => {
@@ -99,11 +99,11 @@ const paypalBase = () =>
 const paypalCreds = () => ({ id: String(process.env.PAYPAL_CLIENT_ID || "").trim(), secret: String(process.env.PAYPAL_CLIENT_SECRET || "").trim() });
 let token = { value: "", until: 0, base: "" };
 
-const paypalToken = async () => {
+const paypalToken = async (signal) => {
   if (token.value && token.until > Date.now() && token.base === paypalBase()) return { ok: true, value: token.value };
   const { id, secret } = paypalCreds();
   const r = await call(`${paypalBase()}/v1/oauth2/token`, {
-    method: "POST",
+    method: "POST", signal,
     headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
     body: "grant_type=client_credentials",
   });
@@ -111,10 +111,10 @@ const paypalToken = async () => {
   token = { value: r.body.access_token, until: Date.now() + Math.max(Number(r.body.expires_in || 0) - 60, 60) * 1000, base: paypalBase() };
   return { ok: true, value: token.value };
 };
-const paypalGet = async (path) => {
-  const t = await paypalToken();
+const paypalGet = async (path, signal) => {
+  const t = await paypalToken(signal);
   if (!t.ok) return { ok: false, status: 0, body: null, reason: t.reason };
-  return call(`${paypalBase()}${path}`, { headers: { Authorization: `Bearer ${t.value}` } });
+  return call(`${paypalBase()}${path}`, { signal, headers: { Authorization: `Bearer ${t.value}` } });
 };
 const captureFee = (cap) => {
   const b = cap && cap.seller_receivable_breakdown;

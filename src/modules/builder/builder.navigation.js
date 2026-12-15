@@ -154,4 +154,56 @@ function validSiteUrls(values, keys) {
       (url === '' || (typeof url === 'string' && /^https:\/\//i.test(url) && !/["']/.test(url) && validTarget(url)))));
 }
 
-module.exports = { validSiteUrls, partKeys, menusOf, menuProblem, noticeProblem, validTarget };
+const footerCopyLimits = Object.freeze({
+  tab_explore: 12, tab_host: 12, tab_bookings: 12, tab_chats: 12, tab_profile: 12, tab_login: 12,
+  logo_alt: 150, download_label: 150, copyright: 300,
+  store_google_eyebrow: 80, store_google_name: 80, store_apple_eyebrow: 80, store_apple_name: 80,
+  popular_locations_title: 150, popular_locations_empty: 300, popular_locations_error: 300, popular_locations_loading: 300,
+});
+const footerSections = { show_store: 'footer_store_links', show_social: 'footer_social_links',
+  show_legal: 'footer_legal_links', show_locations: 'footer_popular_locations' };
+const switches = new Set([...Object.keys(footerSections), 'show_footer', 'show_logo', 'show_columns', 'show_copyright', 'show_google', 'show_apple']);
+
+/**
+ * Reads the current site wording without pinning deployment-specific logo or store addresses.
+ * @param {object} layout - The unmodified visitor layout.
+ * @returns {object} Footer values for the shared part editor.
+ */
+function footerDefaults(layout) {
+  const values = {};
+  for (const key of Object.keys(footerCopyLimits)) {
+    const text = key === 'download_label' ? layout.footer?.brand?.download_label : layout.managed_content?.text?.[key]?.value;
+    if (typeof text === 'string') values[key] = text;
+  }
+  for (const [name, key] of Object.entries(footerSections)) values[name] = layout.managed_content?.sections?.[key]?.enabled !== false;
+  for (const item of Array.isArray(layout.mobile_bottom_nav) ? layout.mobile_bottom_nav : []) {
+    const key = 'tab_' + item?.key;
+    if (Object.hasOwn(footerCopyLimits, key) && plain(item?.label, 12)) values[key] = item.label;
+    if (item?.key === 'profile' && plain(item.guest_label, 12)) values.tab_login = item.guest_label;
+  }
+  if (layout.footer?.support_note) values.support = layout.footer.support_note;
+  return values;
+}
+
+/**
+ * Checks footer controls against the same URL and plain text rules as the header.
+ * @param {object} settings - Requested footer overrides.
+ * @param {boolean} publish - Whether all enabled links must be complete.
+ * @returns {string} The first invalid field or an empty string.
+ */
+function footerProblem(settings, publish) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return 'footer_settings';
+  for (const [key, value] of Object.entries(settings)) {
+    if (switches.has(key) && typeof value === 'boolean') continue;
+    if (['google_url', 'apple_url', 'logo'].includes(key) && validSiteUrls({ [key]: value }, [key])) continue;
+    if (key === 'support' && !noticeProblem(value, publish)) continue;
+    if (Object.hasOwn(footerCopyLimits, key) && (value === '' || plain(value, footerCopyLimits[key]))) {
+      const copy = key === 'copyright' ? value.replaceAll('{year}', '') : value;
+      if (!/[{}]/.test(copy)) continue;
+    }
+    return 'footer_settings.' + key;
+  }
+  return '';
+}
+
+module.exports = { footerDefaults, footerProblem, validSiteUrls, partKeys, menusOf, menuProblem, noticeProblem, validTarget };

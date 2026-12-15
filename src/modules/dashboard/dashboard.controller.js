@@ -5,17 +5,43 @@ const helper = require("./dashboard.helper");
 const locationMap = require('./dashboard.map');
 const identityAccess = require('../../services/identity-access.service');
 
-// GET /
+/**
+ * Requests a short delay before retrying a new, uncached calculation.
+ *
+ * @param {object} res - The Express response.
+ * @returns {object} The retryable capacity error.
+ */
+function busy(res) {
+  res.setHeader('Retry-After', '2');
+  return response.error(res, 'This report is busy. Please try again in a few seconds.', 429, 'overview_busy');
+}
+
+/**
+ * Returns the requested dashboard tiles within the signed-in admin's access.
+ *
+ * @param {object} req - The authenticated request with validated filters.
+ * @param {object} res - The Express response.
+ * @returns {Promise<object>} The dashboard envelope.
+ */
 const summary = async (req, res) => {
   const q = req.validQuery;
-  const data = await helper.summary({ period: q.period, from: q.from, to: q.to, state: q.state, refresh: q.refresh === "1" });
+  res.set('Cache-Control', 'private, no-store');
+  const data = await helper.summary({ ...q, overview: q.overview === '1', permissions: req.admin.permissions, refresh: q.refresh === '1' });
+  if (!data) return busy(res);
   return response.success(res, "Dashboard", "dashboard", data);
 };
 
-// GET /income
+/**
+ * Returns the income series for the selected year or date range.
+ *
+ * @param {object} req - The authenticated request with validated filters.
+ * @param {object} res - The Express response.
+ * @returns {Promise<object>} The income envelope.
+ */
 const income = async (req, res) => {
   const q = req.validQuery;
-  const data = await helper.income({ ...q, refresh: q.refresh === "1" });
+  const data = await helper.income({ ...q, overview: q.overview === '1', refresh: q.refresh === '1' });
+  if (!data) return busy(res);
   return response.success(res, "Income by month", "dashboard_income", data);
 };
 

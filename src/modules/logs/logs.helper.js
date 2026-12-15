@@ -8,6 +8,7 @@ const q = require("./logs.queries");
 const scan = require("./logs.scan");
 const subject = require("./logs.about");
 const { layOut } = require("./logs.entry");
+const { screenText, diagnose } = require("./logs.diagnostics");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 const fail = (message, type, code = 400) => ({ status: "0", code, type, message });
@@ -26,7 +27,7 @@ const todayKey = () => siteNow().slice(0, 10);
  * @returns {object} The display fields shared by the list and CSV.
  */
 const listRow = (r, { revealed, lookup, firstNames, about }) => {
-  const kind = String(r.log_type || "").trim();
+  const kind = screenText(r.log_type).trim();
   const family = q.familyOf(kind);
   const userId = Number(r.user_id) > 0 ? Number(r.user_id) : null;
   return {
@@ -36,11 +37,11 @@ const listRow = (r, { revealed, lookup, firstNames, about }) => {
     family: family.key,
     family_label: family.label,
     status: q.statusOf(kind, r.description),
-    summary: toDisplayText(r.description, { singleLine: true }).slice(0, 1000),
-    changed: columnsOf(r.changes_in_column),
-    device: String(r.device || "").trim(),
+    summary: screenText(toDisplayText(r.description, { singleLine: true })).slice(0, 1000),
+    changed: screenText(columnsOf(r.changes_in_column)),
+    device: screenText(r.device).trim(),
     reference: Number(r.job_id) > 0 ? Number(r.job_id) : null,
-    space_name: String(r.space_name || "").trim(),
+    space_name: screenText(r.space_name).trim(),
     /* What the entry is about, by name: the screen shows this instead of the bare number and the
        stored space name, which were blank or meaningless for most entries. */
     about: about?.get(Number(r.id)) ?? subject.NONE,
@@ -57,8 +58,8 @@ const listRow = (r, { revealed, lookup, firstNames, about }) => {
  * @returns {{id: number|null, name: string, label: string, role: string, href: string|null}} The person.
  */
 const whoOf = (id, name, role) => ({
-  id, name, label: name || (id ? `Customer #${id}` : "The system"),
-  role: String(role || "").trim(), href: id ? `/customers/${id}` : null,
+  id, name: screenText(name), label: screenText(name) || (id ? `User #${id}` : "The system"),
+  role: screenText(role).trim(), href: id ? `/customers/${id}` : null,
 });
 
 /** The columns an entry changed: the app stores a JSON list, the old site a comma list. */
@@ -67,7 +68,7 @@ const columnsOf = (raw) => {
   if (!text) return "";
   try {
     const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) return parsed.map((c) => String(c).trim()).filter(Boolean).join(", ");
+    if (Array.isArray(parsed)) return parsed.filter(c => typeof c === "string").map((c) => c.trim()).filter(Boolean).join(", ");
   } catch {
     /* not JSON: the old site's comma list */
   }
@@ -98,7 +99,7 @@ const one = async (id, revealed = false, part = 1) => {
     fields[key] = chars.join("");
   }
   if (part > 1 && !Object.values(fields).some(Boolean)) return fail("This entry has no text in that section.", "invalid_section", 400);
-  const kind = String(row.log_type || "").trim();
+  const kind = screenText(row.log_type).trim();
   const userId = Number(row.user_id) > 0 ? Number(row.user_id) : null;
   const lookup = revealed && userId ? await identity.forList([userId]) : null;
   const firstNames = lookup && lookup.ok ? await firstNamesOf([userId]) : new Map();
@@ -108,19 +109,29 @@ const one = async (id, revealed = false, part = 1) => {
   const about = (await subject.describe([row], (sql, values) => scan.read(sql, values))).get(Number(row.id));
   const when = wallText(row.created_date) || null;
   const day = when ? when.slice(0, 10) : null;
-  const changed = columnsOf(fields.changes_in_column);
+  const changed = screenText(columnsOf(fields.changes_in_column));
   /* The stored copies are laid out only when the whole of each one was read: half a JSON text
      cannot be read as JSON, so a very long entry is shown as stored, in its sections. */
   const whole = part === 1 && !more;
   const laid = revealed && whole
     ? layOut({ after: fields.save_new_data, before: fields.save_old_data, request: fields.device_request }, changed ? changed.split(", ") : [])
     : { call: null, sections: [], raw: [] };
+  const status = laid.call ? { label: laid.call.outcome, tone: laid.call.tone } : q.statusOf(kind, row.summary_preview);
+  const diagnosis = diagnose({ id: row.id, when, family: q.familyOf(kind).label, status, call: laid.call, sections: laid.sections });
+  /* Use the same screened values for legacy text fields as for the structured display. */
+  const copy = (key, value) => {
+    if (!revealed || !value) return "";
+    if (!whole) return screenText(storedCopy(value));
+    const safe = laid.raw.find(item => item.key === key);
+    if (!safe?.json) return screenText(storedCopy(value));
+    return JSON.stringify(JSON.parse(safe.text));
+  };
   const list = (params) => `/system/logs?${new URLSearchParams(params)}`;
   return ok("Site log entry", "site_log_entry", {
     id: Number(row.id),
     when,
     kind,
-    title: toDisplayText(row.summary_preview, { singleLine: true }).slice(0, 160) || kind || "Log entry",
+    title: screenText(toDisplayText(row.summary_preview, { singleLine: true })).slice(0, 160) || kind || "Log entry",
     about,
     call: laid.call,
     sections: laid.sections,
@@ -128,7 +139,7 @@ const one = async (id, revealed = false, part = 1) => {
     /* Why the laid-out view is missing, in words the screen shows as they are. */
     stored_notice: !revealed
       ? "What was sent, what came back and the before and after copies can hold personal details. Enter your access code to see them."
-      : !whole ? "This entry is too long to lay out, so it is shown exactly as stored, one section at a time." : null,
+      : !whole ? "This entry is too long to lay out, so it is shown one section at a time. Sensitive text may be hidden." : null,
     neighbours: {
       newer: newer ? { id: Number(newer.id), href: `/system/logs/${Number(newer.id)}` } : null,
       older: older ? { id: Number(older.id), href: `/system/logs/${Number(older.id)}` } : null,
@@ -139,24 +150,25 @@ const one = async (id, revealed = false, part = 1) => {
       day && kind ? { label: "This type on the same day", href: list({ log_type: kind, day_from: day, day_to: day }) } : null,
       Number(row.job_id) > 0 ? { label: `Entries with record number ${Number(row.job_id)}`, href: list({ job_id: Number(row.job_id) }) } : null,
     ].filter(Boolean),
-    full_type: fields.log_type,
+    full_type: screenText(fields.log_type),
     family: q.familyOf(kind).key,
     family_label: q.familyOf(kind).label,
-    status: q.statusOf(kind, row.summary_preview),
-    summary: asText(fields.description),
+    status,
+    diagnosis,
+    summary: screenText(asText(fields.description)),
     changed,
-    before: revealed ? storedCopy(fields.save_old_data) : "",
-    after: revealed ? storedCopy(fields.save_new_data) : "",
+    before: copy("before", fields.save_old_data),
+    after: copy("after", fields.save_new_data),
     is_json: String(row.json_format || "") === "1",
-    request: revealed ? asText(fields.device_request) : "",
+    request: copy("request", fields.device_request),
     text_page: {
       part, previous: part > 1 ? part - 1 : null, next: more ? part + 1 : null,
       label: `Text section ${part.toLocaleString("en-AU")}`,
       empty: part > 1 ? "This field ends in an earlier section." : "Nothing was recorded.",
     },
-    device: String(row.device || "").trim(),
+    device: screenText(row.device).trim(),
     reference: Number(row.job_id) > 0 ? Number(row.job_id) : null,
-    space_name: String(row.space_name || "").trim(),
+    space_name: screenText(row.space_name).trim(),
     who: {
       ...whoOf(userId, nameFor({ id: userId, stored: row.user_name, revealed, lookup, firstNames }), row.user_type),
       sign_in: revealed ? String(row.user || "").trim() : "",

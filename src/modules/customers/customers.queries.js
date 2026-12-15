@@ -5,6 +5,8 @@ const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { utcNow } = require("../../helpers/clock.helper");
 const { customerRollIds, forgetRolls, customerSql, notDeletedSql } = require("../../helpers/customer-rule.helper");
+const overview = require("./customers.overview");
+const { select: timedSelect, boundedInt } = require("../logs/logs.queries");
 
 /* A Date bound into a RAW query is written in the machine's own time zone, not the
    connection's UTC (proven on the throwaway copy: an IST box wrote 15:32 for 10:02 UTC).
@@ -22,18 +24,33 @@ const select = async (sql, replacements = {}) => {
   return rows;
 };
 
+/**
+ * Caps every list, overview, export and hover statement in the database itself.
+ *
+ * @param {string} sql - A trusted SELECT with bound values.
+ * @param {object} replacements - Values for the named placeholders.
+ * @param {number} [remainingMs] - Time remaining for a batched read.
+ * @returns {Promise<object[]>} The result of the read-only statement.
+ */
+async function readPage(sql, replacements, remainingMs = 750) {
+  const ms = Math.min(remainingMs, boundedInt(process.env.LIST_QUERY_TIMEOUT_MS, 750, 750));
+  const [rows] = await sequelize.query(timedSelect(sql.replace(/^SELECT\s+/, ""), ms), { replacements });
+  return rows;
+}
+
 /* Sortable columns -> the SQL they sort by. Only these names ever reach ORDER BY
    (myAdmin pasted the request's o_field straight into SQL). */
 /* Sort names are the list row's field names, so a table column sorts by its own key.
    Coded columns sort by the WORD shown on screen (A-Z), not by the stored code. */
 const SORTS = Object.freeze({
+  ...overview.SORTS,
   id: "u.id",
   firstname: "u.firstname",
   created_date: "u.created_date",
   last_login_time: "u.last_login_time",
   account_label: "(CASE u.account_type WHEN 'dog' THEN 1 WHEN 'both' THEN 2 WHEN 'space' THEN 3 ELSE 4 END)",
   sign_in: "(CASE u.sso WHEN '3' THEN 1 WHEN '0' THEN 2 WHEN '2' THEN 3 WHEN '1' THEN 4 ELSE 2 END)",
-  verified: "(u.mobileverification = '1' AND u.emailverification = '1' AND u.idverification = '1' AND u.isgreenidverified = '1')",
+  verified: overview.VERIFIED,
   active: "(CASE WHEN u.is_deleted = '1' THEN 3 WHEN u.active = '1' THEN 1 ELSE 2 END)",
 });
 
@@ -60,6 +77,7 @@ const buildWhere = (f) => {
   const who = customerSql("u", f.roll_ids);
   where.push(who.sql);
   Object.assign(replacements, who.replacements);
+  overview.addFilters(f, where, replacements);
 
   /* No status chosen lists every account, deleted ones included (owner, 3 Dec 2026): the screen
      highlights deleted and deactivated rows instead of hiding them. A chosen status still splits
@@ -70,8 +88,8 @@ const buildWhere = (f) => {
     where.push(notDeletedSql("u"));
     where.push(f.status === "active" ? "u.active = '1'" : "u.active = '0'");
   }
-  if (f.verified === "1") where.push("(u.mobileverification = '1' AND u.emailverification = '1' AND u.idverification = '1' AND u.isgreenidverified = '1')");
-  if (f.verified === "0") where.push("(u.mobileverification = '0' OR u.emailverification = '0' OR u.idverification = '0' OR u.isgreenidverified = '0')");
+  if (f.verified === "1") where.push(overview.VERIFIED);
+  if (f.verified === "0") where.push(`COALESCE(${overview.VERIFIED}, 0) = 0`);
   /* Each of these three filters returns exactly the rows the list labels that way (owner, 30 Nov
      2026: no mismatch anywhere). The list shows a dash for an account type that is not dog, space or
      both, "Personal" for every kind that is not business, and "Email code" for every sign-in value
@@ -130,7 +148,10 @@ const buildWhere = (f) => {
 
   /* Search: the id, part of the first name (stored in clear), or the people the
      sign-in service matched by their whole email / mobile / surname. */
-  if (f.search) {
+  if (f.account_id) {
+    where.push("u.id = :accountId");
+    replacements.accountId = f.account_id;
+  } else if (f.search) {
     const any = ["u.firstname LIKE :like COLLATE utf8mb4_unicode_ci"];
     replacements.like = `%${f.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     if (/^\d{1,10}$/.test(f.search)) {
@@ -157,7 +178,7 @@ const buildWhere = (f) => {
 };
 
 const queries = {
-  async list(filters, { sort, order, limit, offset }) {
+  async list(filters, { sort, order, limit, offset }, access = null) {
     const { where, replacements } = buildWhere({ ...filters, roll_ids: await customerRollIds() });
     const dir = order === "asc" ? "ASC" : "DESC";
     const column = SORTS[sort] || "u.id";
@@ -166,24 +187,75 @@ const queries = {
     const nullsLast =
       sort === "account_label"
         ? "(u.account_type IS NULL OR u.account_type = ''), "
-        : NULLABLE_SORTS.includes(column)
+        : NULLABLE_SORTS.includes(column) || overview.NULLABLE.has(sort)
           ? column === "u.firstname"
             ? `(${column} IS NULL OR ${column} = ''), `
             : `(${column} IS NULL), `
           : "";
     const orderBy = column === "u.id" ? `u.id ${dir}` : `${nullsLast}${column} ${dir}, u.id ${dir}`;
     const from = "FROM dtm_user u";
-    const [rows, [count]] = await Promise.all([
-      select(`SELECT ${LIST_COLUMNS} ${from} WHERE ${where} ORDER BY ${orderBy} LIMIT :limit OFFSET :offset`, { ...replacements, limit, offset }),
-      select(`SELECT COUNT(*) AS total ${from} WHERE ${where}`, replacements),
+    const [rows, count] = await Promise.all([
+      readPage(`SELECT ${LIST_COLUMNS}${access ? overview.columns(access) : ""} ${from} WHERE ${where} ORDER BY ${orderBy} LIMIT :limit OFFSET :offset`, { ...replacements, limit, offset }),
+      access ? overview.summary(readPage, where, replacements, access)
+        : readPage(`SELECT COUNT(*) AS total ${from} WHERE ${where}`, replacements).then(([row]) => row),
     ]);
-    return { rows, total: Number(count.total) };
+    return { rows, total: Number(count.total), ...(access ? { summary: count } : {}) };
+  },
+
+  /**
+   * Reads the optional Users overview details for this page.
+   *
+   * @param {object[]} rows - Matching customers.
+   * @param {object} access - The admin's capabilities.
+   * @returns {Promise<Map<number, object>>} The page's additional fields.
+   */
+  overviewDetails(rows, access) {
+    return overview.details(readPage, rows, access);
+  },
+
+  /**
+   * Checks the customer and, when supplied, ownership of the requested host listing.
+   *
+   * @param {number} id - Customer ID.
+   * @param {object} filter - Validated booking scope.
+   * @returns {Promise<boolean>} Whether the account and host listing are in scope.
+   */
+  async upcomingScope(id, { role, space_id }) {
+    const who = customerSql("u", await customerRollIds());
+    const owned = role === "host" && space_id
+      ? "AND EXISTS (SELECT 1 FROM dtm_spaces s WHERE s.id = :spaceId AND s.userid = u.id AND s.is_deleted IS NULL)" : "";
+    const [row] = await readPage(`SELECT u.id FROM dtm_user u WHERE u.id = :id AND ${who.sql} ${owned}`,
+      { ...who.replacements, id, spaceId: space_id });
+    return Boolean(row);
+  },
+
+  /**
+   * Reads a bounded batch of candidate visits without any names or contact details of participants.
+   *
+   * @param {number} id - Customer ID.
+   * @param {object} filter - Validated booking scope.
+   * @param {object} paging - The first possible local day, last row ID, read limit and time budget.
+   * @returns {Promise<object[]>} Confirmed visits with their space clock context.
+   */
+  upcomingBatch(id, { role, space_id }, { firstDay, afterId, limit, remainingMs }) {
+    const account = role === "host" ? "b.space_owner_id = :id AND s.userid = :id AND s.is_deleted IS NULL" : "b.user_id = :id";
+    const space = space_id ? "AND b.space_id = :spaceId" : "";
+    return readPage(
+      `SELECT b.id, b.booking_id, b.space_id, b.space_name, b.booking_date, b.checkin_time, b.checkout_time,
+              b.booking_time_zone, s.state, s.latitude, s.longitude, h.usertimezone AS hostUserTimeZone
+         FROM dtm_booking b
+         LEFT JOIN dtm_spaces s ON s.id = b.space_id
+         LEFT JOIN dtm_user h ON h.id = b.space_owner_id
+        WHERE ${account} ${space} AND b.booking_status = '1' AND b.is_deleted = 0
+          AND b.booking_date >= :firstDay AND b.id > :afterId
+        ORDER BY b.id LIMIT :limit`, { id, spaceId: space_id, firstDay, afterId, limit }, remainingMs,
+    );
   },
 
   /** How many customers the filters match (the export checks this before it starts). */
   async count(filters) {
     const { where, replacements } = buildWhere({ ...filters, roll_ids: await customerRollIds() });
-    const [row] = await select(`SELECT COUNT(*) AS total FROM dtm_user u WHERE ${where}`, replacements);
+    const [row] = await readPage(`SELECT COUNT(*) AS total FROM dtm_user u WHERE ${where}`, replacements);
     return Number(row.total);
   },
 
@@ -356,7 +428,7 @@ const queries = {
   async exportChunk(filters, { afterId, ascending, limit }) {
     const { where, replacements } = buildWhere({ ...filters, roll_ids: await customerRollIds() });
     const keyset = afterId ? (ascending ? "AND u.id > :afterId" : "AND u.id < :afterId") : "";
-    return select(
+    return readPage(
       `SELECT ${LIST_COLUMNS}, u.suburb, u.postcode, u.business_name, u.abn
          FROM dtm_user u
         WHERE ${where} ${keyset}
