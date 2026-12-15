@@ -1,0 +1,12 @@
+# The admin API in a web folder (staging: https://<site>/sniff-admin-node/).
+# Apache serves this folder as plain files, so without these rules the API answered 404 and
+# the source code could be read in a browser. Two rules:
+#   1. /api and /health are handed to the Node app on this machine. The port must be the one
+#      the app listens on: PORT in .env, or 3004 when PORT is not set.
+#   2. Every other path in this folder is refused (403).
+# The rules are not wrapped in a module check on purpose: if the rewrite module is missing,
+# Apache answers 500 for the whole folder, which keeps the source closed. Rule 1 also needs
+# mod_proxy and mod_proxy_http. Where this folder is not inside a web root, the file does nothing.
+RewriteEngine On
+RewriteRule ^(api(/.*)?|health)$ http://127.0.0.1:3004/$1 [P,L]
+RewriteRule ^ - [F,L]

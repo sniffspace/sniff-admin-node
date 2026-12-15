@@ -19,6 +19,19 @@ npm start                 # production: node src/server.js
 `NODE_ENV` must be exactly `development`, `test` or `production` — anything else refuses to start.
 `/health` (outside `/api`) answers 200 only when the database answers within `HEALTH_DB_TIMEOUT_MS`.
 
+## In a web folder (staging)
+
+On staging this folder sits inside the web root, at `/sniff-admin-node/`, and Apache serves it.
+The `.htaccess` here hands `/sniff-admin-node/api` and `/sniff-admin-node/health` to the Node app on
+the same machine and refuses every other file in the folder (403), so the source cannot be read in a
+browser. It needs Apache's `mod_rewrite`, `mod_proxy` and `mod_proxy_http`. The port in it (3004) must
+be the one the app listens on: change both together if `PORT` is set to something else. Set
+`TRUST_PROXY=1` in `.env` there, so the rate limits count each visitor and not Apache itself. Where
+the folder is outside a web root, the file does nothing. Test: `tests/web-folder-htaccess.test.js`.
+Apache opens a new connection to the app for each request passed on this way; where the site's own
+Apache configuration can be changed, a `ProxyPass` for `/sniff-admin-node/api` there does the same job
+and reuses connections (keep the refusal rule in this file either way).
+
 ## Layout
 
 ```
