@@ -233,6 +233,7 @@ const summary = async ({ period, from, to, state, refresh, overview = false, per
       const selected = { from: range.from, to: range.to, stateSpellings };
       const overdueDays = positiveInt(process.env.DOG_SUSPEND_OVERDUE_DAYS, 1);
       const due = overview ? { suspendFrom: addDays(today, -overdueDays), suspendTo: addDays(monthEnd, 1 - overdueDays) } : {};
+      const added = overview ? { from: range.from, to: range.to } : {};
       let generatedAt = new Date().toISOString();
       /**
        * Shares a count across filters that cannot change its result.
@@ -251,8 +252,8 @@ const summary = async ({ period, from, to, state, refresh, overview = false, per
       }, errors);
       const [customerStats, dogStats, spaces, bookings, money, previous, topSpaces, bank, missing, recent] = await Promise.all([
         shared('customers', [range.from, range.to, before.to], () => queries.customers({ from: range.from, to: range.to, ...(overview ? { previousTo: before.to } : {}) })),
-        shared('dogs', [overdueDays], () => queries.dogs({ today, monthEnd, ...due })),
-        shared('spaces', [state], () => queries.spaces({ stateSpellings })),
+        shared('dogs', [overdueDays, range.from, range.to], () => queries.dogs({ today, monthEnd, ...due, ...added })),
+        shared('spaces', [state, range.from, range.to], () => queries.spaces({ stateSpellings, ...added })),
         overview ? null : tile("bookings", () => queries.bookings({ today, ...selected }), errors),
         tile("money", () => queries.money({ ...selected, includeFlow: finance }), errors),
         tile("money_previous", () => queries.money({ from: before.from, to: before.to, stateSpellings }), errors),
@@ -323,16 +324,18 @@ const income = async ({ year, period, from, to, state, refresh, overview = false
     from: `${wanted}-01-01`, to: `${wanted + 1}-01-01`, toInclusive: `${wanted}-12-31`,
   };
   const stateSpellings = state ? STATES[state] : null;
+  /* One month as a single bar says nothing about its shape, so up to 31 days are drawn a day at a time. */
+  const daily = Boolean(overview && period) && daysBetween(range.from, range.to) <= 31;
   const key = JSON.stringify({ k: "income", period, range, state: state || null, today, overview });
   return cached(key, async () => {
       const [rows, years] = await Promise.all([
-        queries.incomeByMonth({ from: range.from, to: range.to, stateSpellings, overview }), overview ? null : queries.incomeYears(),
+        queries.incomeByMonth({ from: range.from, to: range.to, stateSpellings, overview, daily }), overview ? null : queries.incomeYears(),
       ]);
-      const rowKey = (y, m) => String(y) + '-' + String(m).padStart(2, '0');
-      const byMonth = new Map(rows.map(row => [rowKey(row.year || wanted, row.month), row]));
+      const rowKey = (y, ...parts) => [y, ...parts.map(part => String(part).padStart(2, '0'))].join('-');
+      const byDate = new Map(rows.map(row => [rowKey(row.year || wanted, row.month, ...(daily ? [row.day] : [])), row]));
       const months = [], monthDates = [];
-      for (let date = monthStart(range.from); date < range.to; date = addMonths(date, 1)) {
-        const r = byMonth.get(date.slice(0, 7));
+      for (let date = daily ? range.from : monthStart(range.from); date < range.to; date = daily ? addDays(date, 1) : addMonths(date, 1)) {
+        const r = byDate.get(daily ? date : date.slice(0, 7));
         months.push({ month: Number(date.slice(5, 7)), bookings: nValue(r?.bookings), commission_cents: nValue(r?.commission_cents),
           sales_cents: nValue(r?.sales_cents), ...(overview ? { processing_cents: nValue(r?.processing_cents) } : {}) });
         monthDates.push(date);
@@ -342,7 +345,7 @@ const income = async ({ year, period, from, to, state, refresh, overview = false
         { bookings: 0, commission_cents: 0, sales_cents: 0 },
       );
       if (overview) totals.processing_cents = months.reduce((sum, month) => sum + month.processing_cents, 0);
-      const dateLabel = new Intl.DateTimeFormat("en-AU", { month: "short", ...(range.from.slice(0, 4) !== range.toInclusive.slice(0, 4) ? { year: "numeric" } : {}), timeZone: "UTC" });
+      const dateLabel = new Intl.DateTimeFormat("en-AU", { month: "short", ...(daily ? { day: "numeric" } : range.from.slice(0, 4) !== range.toInclusive.slice(0, 4) ? { year: "numeric" } : {}), timeZone: "UTC" });
       const common = {
         filters: { from: range.from, to: range.toInclusive, state: state || null },
         scope_label: period ? [range.from, range.toInclusive].map(key => key.split("-").reverse().join("/")).join(" – ") : String(wanted),
@@ -350,7 +353,7 @@ const income = async ({ year, period, from, to, state, refresh, overview = false
       };
       if (overview) {
         const chart_months = months.map((row, index) => ({ ...row, label: dateLabel.format(toDate(monthDates[index])) }));
-        return { ...common, chart_months };
+        return { ...common, bucket: daily ? 'day' : 'month', chart_months };
       }
       const peak = Math.max(...months.map(row => row.bookings));
       const bookingTrend = months.map((row, index) => ({

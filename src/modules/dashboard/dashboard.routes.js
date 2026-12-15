@@ -39,7 +39,8 @@ router.get('/options', controller.options);
  * /api/dashboard/income:
  *   get:
  *     summary: Read monthly figures for a calendar year or filtered visit period
- *     description: With overview=1, chart_months and totals include recorded processing fees in cents.
+ *     description: With overview=1, chart_months and totals include recorded processing fees in cents. With a period of
+ *       31 days or less chart_months holds one row per day and bucket is "day"; otherwise one row per month and "month".
  *     responses:
  *       200: { description: Monthly completed bookings and earnings }
  *       429: { description: Two other income calculations are in progress }

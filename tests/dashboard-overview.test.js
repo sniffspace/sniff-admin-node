@@ -27,6 +27,7 @@ function reports(t) {
   t.mock.method(dashboard.clock, 'today', () => '2026-01-05');
   db.function('YEAR', value => Number(value.slice(0, 4)));
   db.function('MONTH', value => Number(value.slice(5, 7)));
+  db.function('DAY', value => Number(value.slice(8, 10)));
   db.function('LEAST', { varargs: true }, (...values) => Math.min(...values));
   db.function('GREATEST', { varargs: true }, (...values) => Math.max(...values));
   db.exec(`
@@ -39,16 +40,17 @@ function reports(t) {
       (3, 6, '0', '1','1','1','1','2026-01-02'), (4, 6, '1', '1','1','1','1','2026-01-01'),
       (5, 1, '0', '1','1','1','1','2026-01-01');
     CREATE TABLE dtm_dogs (id INTEGER PRIMARY KEY, userid INTEGER, draft INTEGER, isactive INTEGER,
-      suspend TEXT, vaccinationdate TEXT);
+      suspend TEXT, vaccinationdate TEXT, createddate TEXT);
     INSERT INTO dtm_dogs VALUES
-      (1,1,0,1,'0','2026-01-04'), (2,2,0,1,'0','2026-01-30'), (3,3,0,1,'0','2026-01-31'),
-      (4,1,0,1,'1','2026-01-15'), (5,4,0,1,'0','2026-01-25'), (6,1,1,1,'0','2026-01-11');
+      (1,1,0,1,'0','2026-01-04','2025-12-31 23:59:59'), (2,2,0,1,'0','2026-01-30','2026-01-01'),
+      (3,3,0,1,'0','2026-01-31','2026-01-05 23:59:59'), (4,1,0,1,'1','2026-01-15','2026-01-06'),
+      (5,4,0,1,'0','2026-01-25','2026-01-02 10:00:00'), (6,1,1,1,'0','2026-01-11','2026-01-02 10:00:00');
     CREATE TABLE dtm_spaces (id INTEGER PRIMARY KEY, name TEXT, state TEXT, isactive INTEGER,
       isdraft INTEGER, is_deleted TEXT, sunday TEXT, monday TEXT, tuesday TEXT, wednesday TEXT,
-      thursday TEXT, friday TEXT, saturday TEXT);
+      thursday TEXT, friday TEXT, saturday TEXT, createddate TEXT);
     INSERT INTO dtm_spaces VALUES
-      (7,'North','New South Wales',1,0,NULL,'1','0','0','0','0','0','0'),
-      (8,'South','VIC',1,0,NULL,'1','0','0','0','0','0','0');
+      (7,'North','New South Wales',1,0,NULL,'1','0','0','0','0','0','0','2026-01-03 09:00:00'),
+      (8,'South','VIC',1,0,NULL,'1','0','0','0','0','0','0','2025-12-30 09:00:00');
     CREATE TABLE dtm_calender (space_id INTEGER);
     INSERT INTO dtm_calender VALUES (7),(8);
     CREATE TABLE dtm_booking (id INTEGER PRIMARY KEY, booking_id TEXT, booking_date TEXT,
@@ -140,7 +142,45 @@ test('monthly reporting adds recorded processing fees, respects state and protec
   assert.equal(data.chart_months[1].processing_cents, 0);
   const period = await request(app).get('/api/dashboard/income?period=last_7_days&overview=1')
     .set('Authorization', token).expect(200);
-  assert.deepEqual(period.body.data.chart_months.map(month => month.processing_cents), [0, 250]);
+  /* A short period is drawn a day at a time, so the chosen week shows its own days and not two whole months. */
+  assert.equal(period.body.data.bucket, 'day');
+  assert.deepEqual(period.body.data.chart_months.map(day => day.label),
+    ['30 Dec', '31 Dec', '1 Jan', '2 Jan', '3 Jan', '4 Jan', '5 Jan']);
+  assert.deepEqual(period.body.data.chart_months.map(day => day.processing_cents), [0, 0, 150, 100, 0, 0, 0]);
+  assert.equal(period.body.data.totals.processing_cents, 250);
+});
+
+test('income follows the chosen period: days up to 31 days, months beyond, and the same totals as the money card', async t => {
+  reports(t);
+  for (const [to, bucket, rows] of [['2025-12-30', 'day', 30], ['2025-12-31', 'day', 31], ['2026-01-01', 'month', 2]]) {
+    const answer = await dashboard.income({ period: 'custom', from: '2025-12-01', to, overview: true });
+    assert.deepEqual([answer.bucket, answer.chart_months.length], [bucket, rows], to);
+  }
+  for (const state of [undefined, 'NSW', 'VIC']) {
+    const filters = { period: 'this_month', state, overview: true };
+    const [money, income] = [await dashboard.summary(filters), await dashboard.income(filters)];
+    const { processing_cents: _processing, ...totals } = income.totals;
+    assert.deepEqual(totals, money.tiles.money.current, String(state));
+    assert.equal(income.chart_months.reduce((sum, row) => sum + row.sales_cents, 0), totals.sales_cents);
+    assert.equal(income.scope_label, '01/01/2026 – 05/01/2026');
+  }
+  assert.equal((await dashboard.income({ year: 2026, overview: true })).bucket, 'month');
+});
+
+test('the dog and space cards count what was added in the chosen period, and spaces also follow the state', async t => {
+  reports(t);
+  const read = filters => dashboard.summary({ overview: true, ...filters });
+  const month = await read({ period: 'this_month' });
+  /* Dog 2 was added on the first day and dog 4 the day after the last one. Dog 5 belongs to a deleted account and
+     dog 6 is a draft, so neither counts, as in the total. */
+  assert.equal(month.tiles.dogs.added_in_period, 2);
+  assert.equal(month.tiles.spaces.added_in_period, 1);
+  const before = await read({ period: 'last_month' });
+  assert.equal(before.tiles.dogs.added_in_period, 1);
+  assert.equal(before.tiles.spaces.added_in_period, 1);
+  assert.equal((await read({ period: 'last_7_days' })).tiles.spaces.added_in_period, 2, 'each period is counted afresh');
+  assert.equal((await read({ period: 'this_month', state: 'VIC' })).tiles.spaces.added_in_period, 0);
+  assert.equal(month.tiles.dogs.total, before.tiles.dogs.total, 'the running total does not depend on the period');
 });
 
 test('dashboard validates the opt-in and keeps the new reports behind the admin session', async t => {

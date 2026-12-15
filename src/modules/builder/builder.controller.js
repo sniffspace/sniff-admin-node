@@ -93,9 +93,9 @@ const entryOf = (req) => {
 const open = async (req, res) => {
   const result = await versions.open(entryOf(req), actor(req));
   const sitePart = placing(entryOf(req)).sitePart;
-  if (result.status === "1" && result.data?.content_type === "blocks" && (req.validParams.kind === "page" || sitePart)) {
+  if (result.status === "1" && result.data?.content_type === "blocks" && (["page", "saved_section", "template"].includes(req.validParams.kind) || sitePart)) {
     const root = appBase(process.env.FRONTEND_BASE_URL);
-    return answer(res, { ...result, data: { ...result.data, picture_base: require("../pages/pages.helper").pictureBase(), public_url: root && result.data.address ? root + result.data.address : null, editor_frame_url: root ? `${root}/builder-preview?page_frame=1` : null } });
+    return answer(res, { ...result, data: { ...result.data, picture_base: require("../pages/pages.helper").pictureBase(), public_url: root && result.data.address && (sitePart || req.validParams.kind === "page") ? root + result.data.address : null, editor_frame_url: root ? `${root}/builder-preview?page_frame=1` : null } });
   }
   return answer(res, result);
 };

@@ -116,37 +116,40 @@ const queries = {
       ...(previousTo ? { registered: n(row.registered), previous: n(row.previous) } : {}) };
   },
 
-  async dogs({ today, monthEnd, suspendFrom, suspendTo }) {
+  async dogs({ today, monthEnd, suspendFrom, suspendTo, from, to }) {
     const due = suspendFrom ? `, SUM((d.suspend IS NULL OR d.suspend <> '1')
       AND d.vaccinationdate >= :suspendFrom AND d.vaccinationdate < :suspendTo) AS suspension_due` : '';
+    const added = from ? ', SUM(d.createddate >= :from AND d.createddate < :to) AS added_in_period' : '';
     const [row] = await select(
       `SELECT COUNT(*) AS total,
               SUM(d.isactive = 1 AND d.suspend = '0') AS active,
               SUM(d.suspend = '1') AS suspended,
               SUM(d.isactive = 0 AND d.suspend = '0') AS inactive,
-              SUM(d.vaccinationdate BETWEEN :today AND :monthEnd) AS vaccination_due${due}
+              SUM(d.vaccinationdate BETWEEN :today AND :monthEnd) AS vaccination_due${due}${added}
          FROM dtm_dogs d
          JOIN dtm_user u ON u.id = d.userid AND ${notDeletedSql("u")}
         WHERE d.draft = 0`,
-      { today, monthEnd, suspendFrom, suspendTo },
+      { today, monthEnd, suspendFrom, suspendTo, from, to },
     );
     return { total: n(row.total), active: n(row.active), suspended: n(row.suspended), inactive: n(row.inactive),
-      vaccination_due: n(row.vaccination_due), ...(suspendFrom ? { suspension_due: n(row.suspension_due) } : {}) };
+      vaccination_due: n(row.vaccination_due), ...(suspendFrom ? { suspension_due: n(row.suspension_due) } : {}),
+      ...(from ? { added_in_period: n(row.added_in_period) } : {}) };
   },
 
-  async spaces({ stateSpellings }) {
+  async spaces({ stateSpellings, from, to }) {
+    const added = from ? ',\n              SUM(s.createddate >= :from AND s.createddate < :to) AS added_in_period' : '';
     const [row] = await select(
       `SELECT COUNT(*) AS total,
               SUM(s.isactive = 1 AND s.isdraft = 0 AND ${OPEN_WEEKDAY}
                   AND EXISTS (SELECT 1 FROM dtm_calender c WHERE c.space_id = s.id)) AS live,
-              SUM(s.isdraft = 1) AS drafts
+              SUM(s.isdraft = 1) AS drafts${added}
          FROM dtm_spaces s
         WHERE s.is_deleted IS NULL${stateClause(stateSpellings)}`,
-      { stateSpellings },
+      { stateSpellings, from, to },
     );
     const total = n(row.total);
     const live = n(row.live);
-    return { total, live, not_live: total - live, drafts: n(row.drafts) };
+    return { total, live, not_live: total - live, drafts: n(row.drafts), ...(from ? { added_in_period: n(row.added_in_period) } : {}) };
   },
 
   /** Four index-range counts, run together. */
@@ -210,17 +213,22 @@ const queries = {
       ...(includeFlow ? { flow: revenue(row) } : {}) };
   },
 
-  /** One row per month of the year that has completed bookings (the caller fills the gaps). */
-  async incomeByMonth({ from, to, stateSpellings, overview }) {
+  /**
+   * Reads the completed-booking income of a date range, one row per month or per day.
+   *
+   * @param {object} scope - Calendar days [from, to), the state's stored spellings, and the wanted detail.
+   * @returns {Promise<object[]>} Only the months or days that have bookings; the caller fills the gaps.
+   */
+  async incomeByMonth({ from, to, stateSpellings, overview, daily }) {
     const join = stateSpellings && stateSpellings.length ? " JOIN dtm_spaces s ON s.id = b.space_id" : "";
     return select(
-      `SELECT YEAR(b.booking_date) AS year, MONTH(b.booking_date) AS month,
+      `SELECT YEAR(b.booking_date) AS year, MONTH(b.booking_date) AS month,${daily ? ' DAY(b.booking_date) AS day,' : ''}
               COUNT(*) AS bookings,
               ROUND(COALESCE(SUM(b.sniffspace_fee), 0) * 100) AS commission_cents,
               ROUND(COALESCE(SUM(COALESCE(b.total_price, 0) - COALESCE(b.service_fee, 0)), 0) * 100) AS sales_cents${overview ? ', ' + PROCESSING : ''}
          FROM dtm_booking b FORCE INDEX (idx_booking_status_date)${join}
         WHERE b.booking_status = '4' AND COALESCE(b.is_deleted, 0) = 0 AND b.booking_date >= :from AND b.booking_date < :to${stateClause(stateSpellings)}
-        GROUP BY YEAR(b.booking_date), MONTH(b.booking_date)`,
+        GROUP BY YEAR(b.booking_date), MONTH(b.booking_date)${daily ? ', DAY(b.booking_date)' : ''}`,
       { from, to, stateSpellings },
     );
   },

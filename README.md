@@ -89,6 +89,7 @@ checks with `SNIFF_NODE_DIR=<path to sniff-node> npm test`. Without it they are 
 |---|---|
 | `ADMIN_AUTH_URL` | The SniffSpace sign-in page's admin address (sniff-new-authentication `/admin`). With `AUTH_APP_CRYPTO_KEY`, admins sign in there, myAdmin's way, and the admin's own password steps answer 403 `sign_in_elsewhere`. |
 | `AUTH_APP_CRYPTO_KEY` | The sign-in page's `CryptoHelper` key (`app/Helpers/CryptoHelper.php`), to read the link it sends back. A secret: `.env` only. |
+| `LARAVEL_BASE_URL` | The Laravel encryption service's address, up to and including its folder, with no `/api` at the end: the same value the main API has as `LARAVEL_LIVE_PATH` and the sign-in page as `ENCRYPTION_API_URL` (on staging: `https://stagingenc.sniffspace.com.au/snifflaravel`; `http://` there answers a redirect on every path, which turns the POST into a GET: sign-in then says 503 when the folder is missing, and "This sign-in link is not valid" when the folder is right, because Laravel answers that GET with a 405). The sign-in token is checked at `<this>/api/checkUserAuthApi`. A wrong address answers 503 "Sign-in is not available right now", and the error log says `Laravel token check unavailable: unreadable`. An `http://` address in production also needs `LARAVEL_ALLOW_HTTP=1`. |
 
 The way back is `POST /api/auth/auth-app {chkkey, token}`. `chkkey` names the `dtm_user_auth` row the
 sign-in page wrote: the row must be open, it is closed at once (a link works once, and the encrypted

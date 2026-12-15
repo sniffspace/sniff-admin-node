@@ -19,3 +19,23 @@ test("opening a block page supplies the configured visitor frame independently o
   process.env.FRONTEND_BASE_URL = "";
   assert.equal((await page()).body.data.editor_frame_url, null);
 });
+
+test("a Saved section and a template open on the same canvas and have no address of their own", async (t) => {
+  const original = process.env.FRONTEND_BASE_URL;
+  t.after(() => {
+    if (original === undefined) delete process.env.FRONTEND_BASE_URL;
+    else process.env.FRONTEND_BASE_URL = original;
+  });
+  process.env.FRONTEND_BASE_URL = "https://visitor.example.test";
+  t.mock.method(session, "resolveSession", async () => ({ ok: true, admin: { id: 1, permissions: ["builder.view"] } }));
+  let contentType = "blocks";
+  t.mock.method(versions, "open", async () => ({ status: "1", type: "builder_entry", message: "Opened.", data: { exists: true, content_type: contentType, address: "/" } }));
+  const open = async (kind) => (await request(app).get(`/api/builder/${kind}/park_hours`).set("Authorization", "Bearer viewer").expect(200)).body.data;
+  for (const kind of ["saved_section", "template"]) {
+    const data = await open(kind);
+    assert.equal(data.editor_frame_url, "https://visitor.example.test/builder-preview?page_frame=1");
+    assert.equal(data.public_url, null);
+  }
+  contentType = "definition";
+  assert.equal((await open("component")).editor_frame_url, undefined);
+});
