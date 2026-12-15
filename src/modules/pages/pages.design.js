@@ -4,8 +4,16 @@ const key = /^[a-zA-Z][a-zA-Z0-9_-]{0,99}$/;
 const safeKey = (v) => typeof v === "string" && key.test(v) && !["constructor", "prototype", "__proto__"].includes(v);
 const object = (v) => v && typeof v === "object" && !Array.isArray(v);
 
-/** Checks native ordering, editor names and styles alongside the same block model as new pages. */
-function checkDesign(raw, screen, mode = "draft") {
+/**
+ * Checks the page layout, including attachments to the final order of editable cards.
+ *
+ * @param {string} raw - Serialised layout.
+ * @param {object} screen - Original screen and its managed fields.
+ * @param {string} mode - Draft or publish validation.
+ * @param {object[]} edits - Field changes submitted with this layout.
+ * @returns {object} Checked JSON or an actionable validation error.
+ */
+function checkDesign(raw, screen, mode = "draft", edits = []) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -68,6 +76,35 @@ function checkDesign(raw, screen, mode = "draft") {
     styles[id] = styled.content.sections[0].style;
   }
   const extra = {};
+  if (value.rowSlots !== undefined) {
+    const invalid = { error: "Choose an existing card for each group of blocks." };
+    if (!object(value.rowSlots)) return invalid;
+    const targets = new Set();
+    const counts = new Map();
+    for (const section of require("./pages.content").inventory(screen).sections) {
+      if (section.locked) continue;
+      for (const field of section.fields) {
+        if (field.of === "object" && !field.locked && !field.fixed && !field.path.endsWith("/ctas")) counts.set(field.path, field.value.length);
+      }
+    }
+    for (const edit of Array.isArray(edits) ? edits : []) {
+      if (counts.has(edit?.path) && Array.isArray(edit.value)) counts.set(edit.path, edit.value.length);
+    }
+    const roots = new Map(checked.content.sections.map(layer => [layer.id, layer]));
+    const ordered = new Set(value.order);
+    const reserved = new Set(Object.keys(value.slots ?? {}));
+    const containsSlot = layer => reserved.has(layer.id) || layer.blocks?.some(containsSlot);
+    for (const [id, path] of Object.entries(value.rowSlots)) {
+      const host = roots.get(id);
+      if (!host || host.type !== "section" || ordered.has(id) || containsSlot(host) || typeof path !== "string" || targets.has(path)) return invalid;
+      const split = path.lastIndexOf("/");
+      const count = counts.get(path.slice(0, split));
+      const index = path.slice(split + 1);
+      if (!count || !/^(0|[1-9]\d*)$/.test(index) || Number(index) >= count) return invalid;
+      targets.add(path);
+    }
+    extra.rowSlots = value.rowSlots;
+  }
   if (value.slots !== undefined) {
     if (!object(value.slots)) return { error: "Choose a container for each original section." };
     const used = new Set();

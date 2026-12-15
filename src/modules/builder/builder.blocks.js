@@ -179,6 +179,7 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
   /** Checks one value against its field; returns the value to keep. */
   function field(value, spec, path, name, props) {
     const what = `${name}: ${spec.label}`;
+    if (spec.kind === "link" && typeof value === "string") value = value.trim();
     const missing = empty(value) || (Array.isArray(value) && value.length === 0 && spec.required);
     if (missing) {
       if (publishing && spec.required && !(spec.unless && props[spec.unless] === true)) add(path, "required", `${name}: enter ${spec.label}.`);
@@ -379,5 +380,10 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
 // Only offer block versions the visitor renderer draws. Stored pages can still contain newer blocks.
 const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote table tabs accordion gallery carousel show_more count home_feed news_list saved_section".split(" ");
 const editorBlocks = Object.fromEntries(EDITABLE_TYPES.map((type) => [type, BLOCKS[type]]));
+// Previously saved documents allow 24. The visitor feed accepts at most 20 per request.
+editorBlocks.news_list = {
+  ...BLOCKS.news_list,
+  fields: { ...BLOCKS.news_list.fields, limit: int(1, 20, "articles to show (1–20)") },
+};
 
 module.exports = { BLOCKS, editorBlocks, MAX_ERRORS, checkBlocks, safeLink };

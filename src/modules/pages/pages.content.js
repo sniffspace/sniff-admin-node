@@ -382,7 +382,7 @@ function check(screen, wanted, { pictureExists }) {
     seen.add(path);
     if (path === "page/builder_layout" && !wordingOnly(screen)) {
       if (item.value === "") continue;
-      const design = require("./pages.design").checkDesign(item.value, screen);
+      const design = require("./pages.design").checkDesign(item.value, screen, "draft", wanted);
       if (design.error) errors[path] = design.error;
       else edits.push({path,format:"layout",value:design.value,was:fingerprint("")});
       continue;

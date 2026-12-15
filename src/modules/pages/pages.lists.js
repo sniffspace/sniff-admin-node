@@ -1,6 +1,5 @@
-// Page manager - the lists of a page an admin changes whole in the builder (owner, 8 Dec 2026: "pura
-// content change karna hai naa ki title only"): cards, rows, steps, team members, lists of
-// paragraphs, and a legal text's blocks (pages.blocks.js).
+// A page editor can update the entire list, including card content, rows, steps,
+// team members, paragraphs and legal text blocks (pages.blocks.js).
 //
 // A list is offered as ONE field. Its entries can be changed, added (copied from an entry it
 // already has), deleted and moved; nothing inside a list is a field of its own, so moving an entry

@@ -672,7 +672,7 @@ async function publish(key, token, actor) {
     if (tokenOf(draft) !== token) return fail(409, "changed", CHANGED);
     const edits = content.groupHostEdits(screen, parseEdits(draft.edits));
     const design = edits.find(edit=>edit.path==="page/builder_layout");
-    if (design) {const checked=require("./pages.design").checkDesign(design.value,screen,"publish"); if(checked.error)return fail(400,"invalid",checked.error);}
+    if (design) {const checked=require("./pages.design").checkDesign(design.value,screen,"publish",edits); if(checked.error)return fail(400,"invalid",checked.error);}
     const stale = [...content.staleOf(screen, edits)];
     if (stale.length) {
       const changes = stale.length === 1 ? "1 change no longer fits" : `${stale.length} changes no longer fit`;
