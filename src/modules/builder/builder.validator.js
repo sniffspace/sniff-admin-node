@@ -164,6 +164,10 @@ module.exports = {
   libraryParams: Joi.object({ kind: libraryKind }),
   libraryEntryParams: Joi.object({ kind: libraryKind, key: entryKeys.key }),
   pageKey:Joi.object({key:entryKeys.key}),
+  publishCheck: Joi.object({
+    links: Joi.array().max(200).items(Joi.string().max(2000).messages({ "string.base": "Each link must be text.", "string.empty": "A link can't be empty.", "string.max": "A link can be up to 2,000 characters." })).required()
+      .messages({ "any.required": "Send the page's links.", "array.base": "Send the page's links as a list.", "array.max": "Up to 200 links can be checked at a time." }),
+  }),
   pageLocation:Joi.object({in_bin:Joi.boolean().strict().required(),draft_token:draftToken,live_version:Joi.number().integer().min(0).required()}),
   libraryCreate: Joi.object({ name: libraryName, description: libraryDescription, content: Joi.object().unknown(true) }),
   libraryEntry: Joi.object({ name: libraryName, description: libraryDescription }),

@@ -1,12 +1,6 @@
-/** Creates a named section for the template library. */
-const section = (id, label, blocks) => ({ id, type: "section", v: 1, advanced: { label }, blocks });
-const node = (id, type, props, blocks) => ({
-  id,
-  type,
-  v: 1,
-  ...(props ? { props } : {}),
-  ...(blocks ? { blocks } : {}),
-});
+const { section, node, heading, paragraph } = require("./builder.layoutNodes");
+const { pageTemplates } = require("./builder.pageTemplates");
+
 const copy = (id, title, text) =>
   node(id, "box", null, [
     node(id + "_title", "heading", { text: title, level: 2 }),
@@ -24,8 +18,6 @@ const first = (position) =>
 const second = () =>
   storyRow("second_row", "Time together", "Add details about this experience.", "about-fact.webp", "auto");
 
-const heading = (id, text) => node(id, "heading", { text, level: 2 });
-const paragraph = (id, text) => node(id, "rich_text", { html: "<p>" + text + "</p>" });
 const action = (id, label) => node(id, "button", { label, href: "/about-us", variant: "primary" });
 const template = (key, name, description, blocks) => ({
   key,
@@ -178,4 +170,4 @@ const groups = {
   numbers: "Data",
 };
 for (const item of catalogue) item.category = groups[item.key];
-module.exports = { catalogue };
+module.exports = { catalogue: [...catalogue, ...pageTemplates] };

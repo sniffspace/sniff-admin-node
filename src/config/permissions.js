@@ -18,6 +18,7 @@ const ACTIONS = Object.freeze({
   "dashboard.view": [["mod_admin", "dashboard"], ["mod_admin", "getchartdata"]],
 
   "customers.view": [["mod_user", "customer_list"], ["mod_user", "customer_view"]],
+  "customers.create": [["mod_user", "customer_add"], ["mod_user", "customer_add_form"]],
   "customers.edit": [
     ["mod_user", "customer_edit"],
     ["mod_user", "customer_edit_form"],

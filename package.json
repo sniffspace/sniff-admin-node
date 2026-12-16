@@ -14,26 +14,34 @@
     "check": "node --check src/server.js && node --check src/bootstrap/app.js"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1101.0",
-    "axios": "^1.13.6",
+    "@aws-sdk/client-s3": "^3.1191.0",
+    "axios": "^1.22.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.0",
     "express": "^4.22.1",
     "express-async-errors": "^3.1.1",
     "express-rate-limit": "^7.0.0",
     "helmet": "^7.0.0",
-    "joi": "^18.0.2",
+    "joi": "^18.3.2",
     "jsonwebtoken": "^9.0.2",
-    "multer": "^2.2.0",
-    "mysql2": "^3.9.0",
+    "multer": "^2.5.0",
+    "mysql2": "^3.27.0",
     "pdfkit": "0.19.1",
     "sanitize-html": "^2.18.2",
     "sequelize": "^6.37.0",
-    "sharp": "^0.35.3",
+    "sharp": "^0.35.6",
     "tz-lookup": "^6.1.25"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",
-    "supertest": "^7.2.2"
+    "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "sequelize": {
+      "uuid": "11.1.1"
+    },
+    "nodemon": {
+      "minimatch": "^11.0.13"
+    }
   }
 }

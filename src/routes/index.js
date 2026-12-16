@@ -15,6 +15,8 @@ router.use("/auth", require("../modules/auth/auth.routes"));
 const access = require("../modules/access/access.routes");
 router.use("/roles", access.roles);
 router.use("/admins", access.admins);
+router.use("/site-config", require("../modules/site-config/site-config.routes"));
+router.use("/column-visibility", require("../modules/columns/columns.routes"));
 
 /* The access code that unlocks a customer's real details (the old admin's own gate). */
 router.use("/identity-access", require("../modules/identity/identity.routes"));

@@ -337,4 +337,4 @@ const updateCustomer = async (id, body, actor) => {
   return ok(`Saved - ${changed.map((k) => LABELS[k]).join(", ")}.`, "customer_edited", { id, changed });
 };
 
-module.exports = { schema, updateCustomer, normaliseMobile, sameNumber, mobileVariants, maskName, maskPhone, restrictedWords, wordList, RESTRICTED_NAME_WORDS, RESTRICTED_NAME_EXCEPT, RESTRICTED_FREE_TEXT_WORDS, NAME_PATTERN, NAME_HINT };
+module.exports = { schema, nameRule, updateCustomer, normaliseMobile, sameNumber, mobileVariants, maskName, maskPhone, restrictedWords, wordList, RESTRICTED_NAME_WORDS, RESTRICTED_NAME_EXCEPT, RESTRICTED_FREE_TEXT_WORDS, NAME_PATTERN, NAME_HINT };

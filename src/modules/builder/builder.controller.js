@@ -12,6 +12,7 @@ const media = require("./builder.media");
 const { checkBlocks, editorBlocks } = require("./builder.blocks");
 const { checkWords } = require("./builder.words");
 const { checkOptions } = require("./builder.config");
+const { publishCheck: checkPublication } = require("./builder.publishCheck");
 const { appBase } = require("../pages/pages.preview");
 
 /* What each kind of entry holds (design section 9.2). */
@@ -144,6 +145,8 @@ const compare = async (req, res) => answer(res, await versions.compare(entryOf(r
 const makePreview = async (req, res) => answer(res, await preview.create(entryOf(req), actor(req)));
 // DELETE /:kind/:key/preview
 const endPreviews = async (req, res) => answer(res, await preview.revoke(entryOf(req), actor(req)));
+// POST /page/:key/publish-check
+const checkBeforePublish = async (req, res) => answer(res, await checkPublication(req.validParams.key, req.validBody.links));
 // PUT /:kind/:key/draft
 const saveDraft = async (req, res) => {
   const { draft_token, note, content } = req.validBody;
@@ -220,4 +223,4 @@ const mediaHide = async (req, res) => answer(res, await media.hide(req.validPara
 const mediaShow = async (req, res) => answer(res, await media.show(req.validParams.id, actor(req)));
 
 const setPageBin=async(req,res)=>answer(res,await versions.setPageBin(req.validParams.key,req.validBody,actor(req)));
-module.exports = { setPageBin,canvasParts, menuDefaults, blockCatalogue, styleCatalogue, layoutTemplates, pageList, createPage, mediaList, mediaOne, mediaUpload, mediaChange, mediaUsed, mediaHide, mediaShow, libraryList, libraryOne, libraryAdd, libraryChange, libraryUsed, libraryBin, libraryRestore, redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };
+module.exports = { checkBeforePublish, setPageBin,canvasParts, menuDefaults, blockCatalogue, styleCatalogue, layoutTemplates, pageList, createPage, mediaList, mediaOne, mediaUpload, mediaChange, mediaUsed, mediaHide, mediaShow, libraryList, libraryOne, libraryAdd, libraryChange, libraryUsed, libraryBin, libraryRestore, redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };

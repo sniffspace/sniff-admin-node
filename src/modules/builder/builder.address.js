@@ -38,6 +38,14 @@ function isBuilderAddress(slug) {
   return typeof slug === "string" && slug.length <= 100 && /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/.test(slug) && !RESERVED.has(slug.split("/")[0]);
 }
 
+/**
+ * Whether the visitor app or another service of the site owns this first part of an address.
+ *
+ * @param {string} segment - The first part, without slashes.
+ * @returns {boolean} True for a named screen or service.
+ */
+const isAppRoute = (segment) => RESERVED.has(segment);
+
 const ADDRESS_LOCK = "builder_redirects";
 const REDIRECT_AT = "SELECT id, deleted_date FROM dtm_page_redirect WHERE from_path = :from";
-module.exports = { isBuilderAddress, ADDRESS_LOCK, REDIRECT_AT };
+module.exports = { isBuilderAddress, isAppRoute, ADDRESS_LOCK, REDIRECT_AT };

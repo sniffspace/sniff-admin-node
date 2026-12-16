@@ -2,6 +2,8 @@ const Joi = require("joi");
 const { PERMISSIONS } = require("../../config/permissions");
 const { listQuerySchema } = require("../../helpers/pagination.helper");
 const { ADMIN_SORTS } = require("./access.helper");
+const { verificationFields } = require("../../services/account-provisioning.service");
+const { nameRule } = require("../customers/customers.edit");
 
 const id = Joi.number().integer().min(1).max(2147483647).required().messages({
   "number.base": "That id is not valid.",
@@ -60,5 +62,16 @@ module.exports = {
   grantAdmin: Joi.object({
     user_id: id.messages({ "any.required": "Enter the account id." }),
     roll_id: Joi.number().integer().min(1).required().messages({ "any.required": "Choose a role.", "number.base": "Choose a role." }),
+  }),
+  candidates: Joi.object({ search: Joi.string().trim().min(2).max(100).pattern(/^[^<>]+$/).required(), page: Joi.number().integer().min(1).max(10000) }),
+  verification: Joi.object({ email: verificationFields.email }),
+  createAdmin: Joi.object({
+    ...verificationFields,
+    firstname: nameRule("First name", true),
+    lastname: nameRule("Surname", true),
+    roll_id: id.messages({ "*": "Choose an admin role." }),
+    password: Joi.string().min(12).max(128).pattern(/^\S(?:.*\S)$/).required().messages({
+      "*": "Enter a password of 12 to 128 characters without spaces at either end.",
+    }),
   }),
 };

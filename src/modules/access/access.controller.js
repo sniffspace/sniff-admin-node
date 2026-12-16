@@ -11,7 +11,7 @@ const answer = (res, result) =>
     : response.error(res, result.message, result.code, result.type, result.data);
 
 /* Who did it: the session's role (for self-protection) and the masked dtm_user row (for the log). */
-const actor = (req) => ({ id: req.admin.id, role: req.admin.role, permissions: req.admin.permissions, user: req.adminUser });
+const actor = (req) => ({ id: req.admin.id, authId: req.adminAuthId, role: req.admin.role, permissions: req.admin.permissions, user: req.adminUser });
 const idOf = (req) => Number(req.params.id);
 /* CHANGE-2820 - real admin email / surname only after the access code. */
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
@@ -30,5 +30,8 @@ exports.listAdmins = async (req, res) => {
 };
 exports.updateAdmin = async (req, res) => answer(res, await helper.updateAdmin(idOf(req), req.validBody, actor(req), revealed(req)));
 exports.grantAdmin = async (req, res) => answer(res, await helper.grantAdmin(req.validBody, actor(req), revealed(req)));
+exports.candidates = async (req, res) => answer(res, await helper.candidates(req.validQuery, revealed(req)));
+exports.verification = async (req, res) => answer(res, await helper.verification(req.validBody.email, actor(req)));
+exports.createAdmin = async (req, res) => answer(res, await helper.createAdmin(req.validBody, actor(req)));
 exports.revokeAdmin = async (req, res) => answer(res, await helper.revokeAdmin(idOf(req), actor(req)));
 exports.signOutEverywhere = async (req, res) => answer(res, await helper.signOutEverywhere(idOf(req), actor(req)));

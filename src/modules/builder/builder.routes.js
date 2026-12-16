@@ -69,6 +69,29 @@ router.post("/pages", edit, validate(v.createPage), controller.createPage);
 const pageSeo = require("../pages/pages.seo");
 router.get("/page/:key/seo", view, validate(v.pageKey, "params"), pageSeo.handle(true));
 router.put("/page/:key/seo", publish, validate(v.pageKey, "params"), validate(pageSeo.body), pageSeo.handle(true));
+/**
+ * @openapi
+ * /api/builder/page/{key}/publish-check:
+ *   post:
+ *     summary: Check a page's links and search words before publishing; reads only (builder.view)
+ *     parameters:
+ *       - { in: path, name: key, required: true, schema: { type: string, maxLength: 100 } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [links]
+ *             properties:
+ *               links: { type: array, maxItems: 200, items: { type: string, maxLength: 2000 } }
+ *     responses:
+ *       200: { description: "links (address, problem bin, unpublished or unknown, name) and seo (title, description, same_title)" }
+ *       400: { description: The list of links is missing or too long }
+ *       401: { description: Sign-in required }
+ *       403: { description: Builder view permission required }
+ */
+router.post("/page/:key/publish-check", view, noStore, validate(v.pageKey, "params"), validate(v.publishCheck), controller.checkBeforePublish);
 router.put("/page/:key/location",publish,validate(v.pageKey,"params"),validate(v.pageLocation),controller.setPageBin);
 /**
  * @openapi

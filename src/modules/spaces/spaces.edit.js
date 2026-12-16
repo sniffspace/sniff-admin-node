@@ -26,6 +26,7 @@ const { getRestrictedContentMessage } = require("../../helpers/privacyContent.ru
 const log = require("../../helpers/log.helper");
 const s3 = require("../../services/s3.service");
 const { identity } = require("../../services/identity.service");
+const { readListingLimits } = require("../site-config/site-config.store");
 /* Called through the module, so a test can stand in for one step. */
 const manage = require("./spaces.manage");
 
@@ -33,16 +34,37 @@ const ok = (message, type, data) => ({ status: "1", code: 200, type, message, da
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
 const busyText = "This space is being changed right now, by the host or another admin. Try again in a moment.";
 
-const intEnv = (name, fallback) => {
+const intEnv = (name, fallback, ceiling) => {
   const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : fallback;
+  return Number.isInteger(n) && n > 0 && n <= ceiling ? n : fallback;
 };
-/* The app's business rules (sniff-node businessRules.config), same env names and defaults. */
+/* Deployment fallbacks stay within the form schema's hard limits. */
 const RULES = Object.freeze({
-  photoMin: () => intEnv("SPACE_PHOTO_MIN_COUNT", 6),
-  photoMax: () => intEnv("SPACE_PHOTO_MAX_COUNT", 20),
-  maxDogsMin: () => intEnv("SPACE_MAX_DOGS_MIN", 2),
+  photoMin: () => intEnv("SPACE_PHOTO_MIN_COUNT", 6, 20),
+  photoMax: () => intEnv("SPACE_PHOTO_MAX_COUNT", 20, 20),
+  maxDogsMin: () => intEnv("SPACE_MAX_DOGS_MIN", 2, 99),
 });
+
+/**
+ * Resolves the current public thresholds once per form or save, including older installations.
+ *
+ * @returns {Promise<object>} The photo range and minimum dog capacity for the space editor.
+ */
+async function listingRules() {
+  const settings = await readListingLimits();
+  const min = RULES.photoMin();
+  const max = RULES.photoMax();
+  const fallback = min <= max ? [min, max] : [6, 20];
+  const photoMin = settings.space_photo_min_count ?? fallback[0];
+  const photoMax = settings.space_photo_max_count ?? fallback[1];
+  // A partial configuration can conflict with the deployment's other limit.
+  const [photo_min, photo_max] = photoMin <= photoMax ? [photoMin, photoMax] : fallback;
+  return {
+    photo_min,
+    photo_max,
+    max_dogs_min: settings.space_max_dogs_min ?? RULES.maxDogsMin(),
+  };
+}
 
 /* The app's option lists (create-new-space.tsx), as stored. */
 const BOOKING_TIMES = Object.freeze([
@@ -187,12 +209,12 @@ const formOf = (s) => ({
 });
 
 const newData = async () => {
-  const opts = await lookups();
+  const [opts, rules] = await Promise.all([lookups(), listingRules()]);
   return ok("New space", "space_edit", {
     id: 0, space_no: null, host: null, isdraft: true,
-    values: { ...formOf({}), country: "AU", addresstype: "default", additional_price: 0, maxdogs: RULES.maxDogsMin(), timeperbooking: "1", gap_between_bookings: 15, host_notification: 0, advance_booking_hours: 0 },
+    values: { ...formOf({}), country: "AU", addresstype: "default", additional_price: 0, maxdogs: rules.max_dogs_min, timeperbooking: "1", gap_between_bookings: 15, host_notification: 0, advance_booking_hours: 0 },
     options: { ...opts, fenceheight: FENCE_HEIGHTS.map((h) => ({ value: h, label: `${h} feet` })), spacesizeunit: SIZE_UNITS, dog_size: DOG_SIZES, timeperbooking: BOOKING_TIMES, gap_between_bookings: GAPS, state: ["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"] },
-    rules: { photo_min: RULES.photoMin(), photo_max: RULES.photoMax(), max_dogs_min: RULES.maxDogsMin() }, updated: null,
+    rules, updated: null,
   });
 };
 
@@ -201,7 +223,7 @@ const editData = async (id, revealed = false) => {
   const s = await manage.loadSpace(id);
   if (!s || s.is_deleted) return fail(404, "not_found", "That space does not exist.");
   /* CHANGE-2820 - hidden: the sign-in store is not asked; the main table's masked surname is shown. */
-  const [opts, lookup] = await Promise.all([lookups(), revealed ? identity.lookup([s.userid], { exact: true }) : Promise.resolve(null)]);
+  const [opts, rules, lookup] = await Promise.all([lookups(), listingRules(), revealed ? identity.lookup([s.userid], { exact: true }) : Promise.resolve(null)]);
   const real = revealed && lookup && lookup.ok ? lookup.byId.get(Number(s.userid)) : null;
   const [[host]] = await sequelize.query("SELECT firstname, lastname FROM dtm_user WHERE id = :id", { replacements: { id: s.userid || 0 } }).catch(() => [[null]]);
   return ok("Space for editing", "space_edit", {
@@ -219,7 +241,7 @@ const editData = async (id, revealed = false) => {
       gap_between_bookings: GAPS,
       state: ["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"],
     },
-    rules: { photo_min: RULES.photoMin(), photo_max: RULES.photoMax(), max_dogs_min: RULES.maxDogsMin() },
+    rules,
     updated: s.updated_date || null,
   });
 };
@@ -247,9 +269,16 @@ const ourFolderUrl = (u, hostId) => {
   return Boolean(key) && key.startsWith(`${hostId}/space/`);
 };
 
-/** Checks the whole form against the stored row; returns { error } or { next } (the new column values). */
-const check = async (s, body) => {
-  const opts = await lookups();
+/**
+ * Checks the form against the current listing rules and any existing stored values.
+ *
+ * @param {object} s - The stored space or the new listing's owner and draft status.
+ * @param {object} body - The validated form fields.
+ * @param {object} options - Whether the listing is being created for the first time.
+ * @returns {Promise<object>} A validation error or the next column values and photo changes.
+ */
+const check = async (s, body, { creating = false } = {}) => {
+  const [opts, rules] = await Promise.all([lookups(), listingRules()]);
   const next = {};
   const published = Number(s.isdraft) === 0;
 
@@ -288,8 +317,8 @@ const check = async (s, body) => {
     return { error: fail(400, "validation", "Please select 15 or 30 minutes between two bookings.", { field: "gap_between_bookings" }) };
   }
   next.gap_between_bookings = body.gap_between_bookings;
-  if (!sameNumber(body.maxdogs, s.maxdogs) && (body.maxdogs === null || body.maxdogs < RULES.maxDogsMin())) {
-    return { error: fail(400, "validation", `Max dogs allowed per booking must be at least ${RULES.maxDogsMin()}.`, { field: "maxdogs" }) };
+  if (((creating && published) || !sameNumber(body.maxdogs, s.maxdogs)) && (body.maxdogs === null || body.maxdogs < rules.max_dogs_min)) {
+    return { error: fail(400, "validation", `Max dogs allowed per booking must be at least ${rules.max_dogs_min}.`, { field: "maxdogs" }) };
   }
   next.maxdogs = body.maxdogs;
 
@@ -341,10 +370,10 @@ const check = async (s, body) => {
     }
   }
   const photosChanged = JSON.stringify(body.photos.map((p) => p.main)) !== JSON.stringify(current.map((p) => p.main));
-  if (photosChanged && published && body.photos.length < RULES.photoMin()) {
-    return { error: fail(400, "validation", `Please keep at least ${RULES.photoMin()} property photos on a published space.`, { field: "photos" }) };
+  if ((creating || photosChanged) && published && body.photos.length < rules.photo_min) {
+    return { error: fail(400, "validation", `Please keep at least ${rules.photo_min} property photos on a published space.`, { field: "photos" }) };
   }
-  if (body.photos.length > RULES.photoMax()) return { error: fail(400, "validation", `A space can have up to ${RULES.photoMax()} photos.`, { field: "photos" }) };
+  if (photosChanged && body.photos.length > rules.photo_max) return { error: fail(400, "validation", `A space can have up to ${rules.photo_max} photos.`, { field: "photos" }) };
   return { next, photosChanged, current };
 };
 
@@ -400,7 +429,7 @@ const create = async (raw, actor) => {
   const [[prior]] = await sequelize.query("SELECT l.space_id AS id, s.isdraft FROM dtm_space_logs l JOIN dtm_spaces s ON s.id = l.space_id WHERE l.action = 'CREATE' AND s.userid = :ownerId AND (CASE WHEN JSON_VALID(l.metadata) THEN JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.request_id')) ELSE NULL END) = :requestId LIMIT 1", { replacements: { ownerId, requestId } });
   if (prior) return ok("Space was already saved.", "space_created", { id: Number(prior.id), isdraft: Number(prior.isdraft) === 1, warnings: [] });
   const blank = { userid: ownerId, isdraft: isDraft ? 1 : 0 };
-  const checked = await check(blank, body);
+  const checked = await check(blank, body, { creating: true });
   if (checked.error) return checked.error;
   if (!isDraft) {
     for (const [field, what] of Object.entries(REQUIRED_WHEN_PUBLISHED)) {

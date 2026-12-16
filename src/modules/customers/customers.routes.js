@@ -4,6 +4,7 @@ const { validate } = require("../../middlewares/validate.middleware");
 const { requireAdmin, requirePermission } = require("../../middlewares/auth.middleware");
 const v = require("./customers.validator");
 const edit = require("./customers.edit");
+const create = require("./customers.create");
 const controller = require("./customers.controller");
 
 const router = express.Router();
@@ -16,6 +17,31 @@ router.get("/", requirePermission("customers.view"), validate(v.list, "query"), 
 router.get("/export.csv", requirePermission("customers.export"), validate(v.exportQuery, "query"), limitedRead("export", controller.exportCsv));
 
 router.post("/bulk", requirePermission("customers.edit"), validate(v.bulk), controller.bulk);
+
+const creators = requirePermission("customers.view", "customers.create");
+/**
+ * @swagger
+ * /api/customers/create-options:
+ *   get:
+ *     summary: Read the customer profile rules and Australian state choices
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Form rules without any customer details }
+ * /api/customers:
+ *   post:
+ *     summary: Create a customer profile with email verification pending at sign-in
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: New customer ID }
+ *       400: { description: Invalid customer profile }
+ *       401: { description: Session required }
+ *       403: { description: Requires both customers.view and customers.create }
+ *       409: { description: Existing identity }
+ *       422: { description: Value exceeds a sign-in field limit }
+ *       503: { description: Sign-in service unavailable }
+ */
+router.get("/create-options", creators, controller.createOptions);
+router.post("/", creators, validate(create.createSchema), controller.createCustomer);
 
 router.get("/:id", requirePermission("customers.view"), validate(v.idParam, "params"), controller.getOne);
 /**

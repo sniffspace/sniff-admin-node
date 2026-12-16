@@ -7,6 +7,7 @@ const { SORTS } = require("./customers.queries");
 const overview = require("./customers.overview");
 const { outOfTime } = require("../logs/logs.queries");
 const edit = require("./customers.edit");
+const create = require("./customers.create");
 const account = require("./customers.account");
 const identityAccess = require("../../services/identity-access.service");
 /* Owner, 4 Dec 2026: after the access code lists and pickers show real details too, until the window ends (this
@@ -18,6 +19,39 @@ const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.admi
 /* CHANGE-2820 - has this session entered an access code? Real contact details
    are shown only then; otherwise every screen shows live's own masked copies. */
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
+
+/**
+ * Identifies the signed-in administrator creating the customer.
+ *
+ * @param {object} req - Authenticated Express request.
+ * @returns {object} Trusted identity, permissions and current session.
+ */
+function creatingAdmin(req) {
+  return { id: req.admin.id, authId: req.adminAuthId, permissions: req.admin.permissions, user: req.adminUser };
+}
+
+/**
+ * Loads form rules without reading any customer's identity.
+ *
+ * @param {object} req - Authorised request.
+ * @param {object} res - Express response.
+ * @returns {object} The public profile rules.
+ */
+function createOptions(req, res) {
+  return response.success(res, "Customer form options", "customer_create_options", create.options);
+}
+
+/**
+ * Creates a customer with a pending first sign-in.
+ *
+ * @param {object} req - Validated profile and authenticated session.
+ * @param {object} res - Express response.
+ * @returns {Promise<object>} New customer identifier or a safe failure.
+ */
+async function createCustomer(req, res) {
+  res.set("Cache-Control", "private, no-store");
+  return answer(res, await create.createCustomer(req.validBody, creatingAdmin(req)));
+}
 
 /**
  * Converts only confirmed database time limits into a retryable response.
@@ -131,6 +165,8 @@ const addBank = async (req, res) => answer(res, await banks.addBank(req.validPar
 const updateBank = async (req, res) => answer(res, await banks.updateBank(req.validParams.id, req.validParams.bankId, req.validBody, actor(req)));
 
 module.exports = { requireBankAccess, addBank, updateBank,
+  createOptions,
+  createCustomer,
   list: timedRead(list),
   upcoming: timedRead(upcoming),
   exportCsv: timedRead(exportCsv),

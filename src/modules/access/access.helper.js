@@ -15,6 +15,8 @@ const { ACTIONS, PERMISSIONS, PERMISSION_SET, MANAGED_PAIRS, pairKey, isMapped, 
 const { siteNow } = require("../../helpers/clock.helper");
 const log = require("../../helpers/log.helper");
 const { identity } = require("../../services/identity.service");
+const provisioning = require("../../services/account-provisioning.service");
+const picker = require("../coupons/coupons.helper");
 const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 
 const ok = (message, type, data, code = 200) => ({ status: "1", code, type, message, data });
@@ -27,16 +29,32 @@ const isAdminRole = (role) => Boolean(role && ADMIN_LEVELS.includes(role.access_
 
 const allRoles = () => models.Roll.findAll({ attributes: ["id", "name", "access_level", "access_type", "created_date", "updated_date"] });
 
+// Permissions backed by the same non-empty set of actions always change together.
+const actionGroups = new Map();
+for (const key of PERMISSIONS) {
+  if (!ACTIONS[key].length) continue;
+  const signature = JSON.stringify(ACTIONS[key].map(([m, a]) => pairKey(m, a)).sort());
+  if (!actionGroups.has(signature)) actionGroups.set(signature, []);
+  actionGroups.get(signature).push(key);
+}
+const linkedPermissions = new Map();
+for (const group of actionGroups.values()) {
+  if (group.length > 1) {
+    for (const key of group) linkedPermissions.set(key, group.filter(other => other !== key));
+  }
+}
+
 /**
  * Fetches the effective permissions for each role with one grant read and one action read.
  * @param {object[]} roles - Admin roles on this screen.
+ * @param {object} [transaction] - Account transaction, if the role is being locked for assignment.
  * @returns {Promise<object>} Permissions by role and the actions this installation supports.
  */
-const roleAccess = async (roles) => {
+const roleAccess = async (roles, transaction) => {
   const ids = roles.filter(role => role.access_type !== "all").map(role => role.id);
   const [links, actions] = await Promise.all([
-    ids.length ? models.RollAction.findAll({ where: { roll_id: ids }, attributes: ["roll_id", "action_id"], raw: true }) : [],
-    models.ModuleAction.findAll({ attributes: ["id", "module_key", "action"], raw: true }),
+    ids.length ? models.RollAction.findAll({ where: { roll_id: ids }, attributes: ["roll_id", "action_id"], raw: true, transaction }) : [],
+    models.ModuleAction.findAll({ attributes: ["id", "module_key", "action"], raw: true, transaction }),
   ]);
   const byId = new Map(actions.map(action => [String(action.id), action]));
   const grants = new Map(roles.map(role => [String(role.id), []]));
@@ -47,11 +65,16 @@ const roleAccess = async (roles) => {
   const available = new Set(actions.map(a => pairKey(a.module_key, a.action)));
   return {
     permissions: new Map(roles.map(role => [String(role.id), permissionsForRole(role, grants.get(String(role.id)))])),
-    catalogue: PERMISSIONS.map(key => ({
-      key,
-      assignable: ACTIONS[key].some(([m, a]) => available.has(pairKey(m, a))),
-      full_access_only: ACTIONS[key].length === 0,
-    })),
+    catalogue: PERMISSIONS.map(key => {
+      const assignable = ACTIONS[key].some(([m, a]) => available.has(pairKey(m, a)));
+      const linked = assignable && linkedPermissions.get(key);
+      return {
+        key,
+        assignable,
+        full_access_only: ACTIONS[key].length === 0,
+        ...(linked ? { linked_permissions: linked } : {}),
+      };
+    }),
   };
 };
 
@@ -96,14 +119,15 @@ const getRole = async (id) => {
  * @param {object} admin - Actor resolved by the session middleware.
  * @param {object[]} roles - Current or proposed admin roles.
  * @param {string[]} requested - Additional permissions being granted.
+ * @param {object} [transaction] - Current role assignment transaction.
  * @returns {Promise<boolean>} Whether the actor holds all the affected permissions.
  */
-const mayManage = async (admin, roles, requested = []) => {
+const mayManage = async (admin, roles, requested = [], transaction) => {
   const held = new Set(admin.permissions || []);
   if (PERMISSIONS.every(key => held.has(key))) return true;
   if (requested.some(key => !held.has(key)) || roles.some(role => role.access_type === "all")) return false;
   if (!roles.length) return true;
-  const { permissions } = await roleAccess(roles);
+  const { permissions } = await roleAccess(roles, transaction);
   return roles.every(role => permissions.get(String(role.id)).every(key => held.has(key)));
 };
 
@@ -297,7 +321,7 @@ const listAdmins = async ({ page, perPage, sort, order, search, role_id: roleId,
 };
 
 const loadAdminTarget = async (id) => {
-  const user = await models.User.findByPk(id, { attributes: ["id", "firstname", "lastname", "email", "roll_id", "active", "is_deleted", "is_2fa_enable"] });
+  const user = await models.User.findByPk(id, { attributes: ["id", "firstname", "lastname", "email", "roll_id", "active", "is_deleted", "is_2fa_enable", "emailverification"] });
   if (!user || String(user.is_deleted) === "1") return null;
   return user;
 };
@@ -355,6 +379,50 @@ const updateAdmin = async (id, changes, admin, revealed = false) => {
   return ok("The admin user has been saved.", "admin_saved", adminRow(fresh, rolesById, revealed ? await identity.lookup([fresh.id], { exact: true }) : null, revealed));
 };
 
+/**
+ * Finds eligible accounts using the same masked identity search as the customer picker.
+ * @param {object} query - Validated text and page.
+ * @param {boolean} revealed - Current session's access window.
+ * @returns {Promise<object>} Candidates with stable account ids.
+ */
+async function candidates(query, revealed) {
+  const page = await picker.options("customers", query, revealed);
+  const eligible = page.rows.length ? await models.User.findAll({
+    where: { id: page.rows.map(row => row.id), active: "1", emailverification: "1" }, attributes: ["id"], raw: true,
+  }) : [];
+  const ids = new Set(eligible.map(row => Number(row.id)));
+  return ok("Eligible accounts", "admin_candidates", {
+    rows: page.rows.filter(row => ids.has(row.id)), notice: page.notice, identity_revealed: page.identity_revealed,
+    has_more: page.page * page.perPage < page.total,
+  });
+}
+
+/**
+ * Checks the selected role before provisioning and again under a row lock before writing.
+ * @param {number} id - Requested role.
+ * @param {object} admin - Session assigning access.
+ * @param {object} [transaction] - Account creation transaction.
+ * @returns {Promise<object|null>} Refusal or null when assignable.
+ */
+async function authoriseRole(id, admin, transaction) {
+  const role = await models.Roll.findByPk(id, transaction ? { transaction, lock: transaction.LOCK.UPDATE } : {});
+  if (!isAdminRole(role)) return fail(400, "validation", "Choose one of the admin roles.", { field: "roll_id" });
+  return await mayManage(admin, [role], [], transaction) ? null : outsideRole();
+}
+
+const verification = (email, admin) => provisioning.requestVerification(email, admin, "admin");
+
+/**
+ * Creates a separate admin identity without ever promoting an email match.
+ * @param {object} input - Validated new account.
+ * @param {object} admin - Current administrator.
+ * @returns {Promise<object>} Creation response or role error.
+ */
+async function createAdmin(input, admin) {
+  const denied = await authoriseRole(input.roll_id, admin);
+  return denied || provisioning.provisionAccount(input, admin, { kind: "admin", authoriseRole });
+}
+
 /** Give an admin role to an existing account (by user id - the stored email is masked). */
 const grantAdmin = async ({ user_id: userId, roll_id: rollId }, admin, revealed = false) => {
   const target = await loadAdminTarget(userId);
@@ -367,11 +435,15 @@ const grantAdmin = async ({ user_id: userId, roll_id: rollId }, admin, revealed 
   if (!isAdminRole(role)) return fail(400, "validation", "Choose one of the admin roles.", { field: "roll_id" });
 
   if (!(await mayManage(admin, [role]))) return outsideRole();
-  await models.User.update({ roll_id: role.id }, { where: { id: target.id } });
+  if (String(target.emailverification) !== "1") return fail(409, "unverified", "This account needs a verified email before it can receive admin access.", { field: "user_id" });
+  const [updated] = await models.User.update({ roll_id: role.id }, {
+    where: { id: target.id, active: "1", emailverification: "1", is_deleted: target.is_deleted, roll_id: target.roll_id },
+  });
+  if (!updated) return fail(409, "changed", "That account has changed. Please check the account and try again.", { field: "user_id" });
   await log.writeActivity({
     user: admin.user,
     logType: "Admin access granted",
-    description: `Account ${target.id} (${target.email || "no email"}) given the role “${role.name}”`,
+    description: `Account ${target.id} given the role “${role.name}”`,
     oldData: { roll_id: target.roll_id },
     newData: { roll_id: role.id },
   });
@@ -431,6 +503,9 @@ module.exports = {
   updateRole,
   deleteRole,
   listAdmins,
+  candidates,
+  verification,
+  createAdmin,
   updateAdmin,
   grantAdmin,
   revokeAdmin,
