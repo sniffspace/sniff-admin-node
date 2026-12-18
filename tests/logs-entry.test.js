@@ -20,7 +20,7 @@ const row = (fields) => ({ id: 9, user_id: 7, user_name: "Test fixture", user_ty
 
 test("an API call is laid out as what was sent, what came back and where it came from", () => {
   const { call, sections, raw } = layOut({ after: JSON.stringify(TRAIL), before: "", request: JSON.stringify({ method: "POST", ip: "203.0.113.9" }) });
-  assert.deepEqual(call, { method: "POST", path: "/api/payment/stripepayment", status: "422 Not valid", outcome: "Failed", tone: "danger", took: "1,234 ms" });
+  assert.deepEqual(call, { method: "POST", path: "/api/payment/stripepayment", status: "422 Not valid", outcome: "Failed", tone: "danger", took: "1,234 ms", message: "Choose a time that is still free." });
   assert.deepEqual(sections.map((s) => s.key), ["request", "response", "client"], "the device request is not repeated: the trail already holds it");
   const [sent, back, from] = sections;
   assert.deepEqual(sent.facts.map((f) => [f.label, f.value]), [["Method", "POST"], ["Address", "/api/payment/stripepayment"], ["Files attached", "No"]]);

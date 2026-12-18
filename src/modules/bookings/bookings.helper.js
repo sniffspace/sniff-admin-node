@@ -3,6 +3,7 @@
 // reads the same here as in the app. The guest's and host's real surname, email
 // and mobile come from the identity store - never the masked copies kept on the
 // booking row.
+const { cleanSearch, searchWords } = require("../../helpers/search.helper");
 const { queries, STATUS_CODES } = require("./bookings.queries");
 const { identity } = require("../../services/identity.service");
 const log = require("../../helpers/log.helper");
@@ -33,7 +34,7 @@ const PAYMENT_OF_CODE = Object.freeze({ 1: "card", 0: "paypal", 2: "wallet", 3: 
  */
 const newestFirst = (rows) => [...(rows || [])].sort((a, b) => Number(b.id) - Number(a.id));
 
-const PAYMENT_LABELS = Object.freeze({ card: "Card", paypal: "PayPal", wallet: "Wallet", free: "Nothing to pay", unknown: "Not recorded" });
+const PAYMENT_LABELS = Object.freeze({ card: "Card", paypal: "PayPal", wallet: "Wallet", free: "No payment", unknown: "Not recorded" });
 const CANCELLED_BY_LABELS = Object.freeze({ guest: "The guest", host: "The host", admin: "An admin", unknown: "Not recorded" });
 const { photoOf } = require("../dogs/dogs.helper");
 const OFFSET_NAMES = new Map([[480, "AWST"], [570, "ACST"], [600, "AEST"], [630, "ACDT"], [660, "AEDT"]]);
@@ -188,20 +189,22 @@ const toFilters = async (q, revealed = true) => {
     link: q.link,
     review: q.review,
     /* The list prints a booking as "#50050": typed or pasted that way it is still the booking (owner, 4 Dec 2026). */
-    search: q.search ? q.search.trim().replace(/^#+\s*(?=\d)/, "") : "",
+    search: cleanSearch(q.search),
   };
   let notice = null;
   /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
-     surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). */
-  if (filters.search.length >= 2 && !/^\d{1,10}$/.test(filters.search)) {
-    const found = await identity.search(filters.search, { names: true });
-    if (found.ok) filters.people_ids = found.ids;
-    else notice = "Search by email, mobile or surname is not available right now - showing matches by booking number, space and first name only.";
-  } else if (/^\d{1,10}$/.test(filters.search) && filters.search.length >= 6) {
-    /* A long number may also be a mobile. */
-    const found = await identity.search(filters.search, { names: true });
-    if (found.ok) filters.people_ids = found.ids;
-  }
+     surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). Each word
+     is asked on its own (owner, 18 Dec 2026: every word must be found, in any field), so "Donna Evans" finds the
+     booking whose guest is Donna and whose surname is Evans. A short number is only a booking; a long one may
+     also be a mobile. */
+  filters.words = await Promise.all(searchWords(filters.search).map(async (text) => {
+    const number = /^\d{1,10}$/.test(text);
+    if (number ? text.length < 6 : text.length < 2) return { text };
+    const found = await identity.search(text, { names: true });
+    if (found.ok) return { text, people: found.ids };
+    if (!number) notice = "Search by email, mobile or surname is not available right now - showing matches by booking number, space and first name only.";
+    return { text };
+  }));
   return { filters, notice };
 };
 
@@ -340,7 +343,9 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
       price_summary: require("./bookings.pricesummary").priceSummary(b, dogs),
       booking_amount_cents: total - cents(b.service_fee),
       total_payable_cents: total - (Number(b.discount_id) ? discount : 0),
-      liable: String(b.discount_liability) === "1" ? "Sniffspace Company" : String(b.discount_liability) === "2" ? "Host" : null,
+      /* Who pays for a coupon (discount_liability 1 = the platform, 2 = the host's earnings). Every booking carries a
+         liability value, so it is named only when the booking has a coupon (owner asked what "Liable" meant, 18 Dec 2026). */
+      liable: discount > 0 && !isGift(b) ? ({ 1: "SniffSpace", 2: "The host" }[String(b.discount_liability || "").trim()] || null) : null,
       discount_offer: Number(b.discount_id) && b.discount != null ? {
         value: Number(b.discount), percentage: Number(b.coupen_type) === 2,
         label: isGift(b) ? "Gift card" : Number(b.discount_rule_type) === 2 ? "Discount" : "Coupon",
@@ -558,9 +563,9 @@ const writeExport = async (res, prepared, actor, isClosed) => {
     user: actor.user,
     logType: "Bookings exported",
     description: `Bookings exported to CSV: ${written} of ${total} rows`,
-    newData: { filters: { ...filters, people_ids: filters.people_ids ? filters.people_ids.length : undefined }, rows: written },
+    newData: { filters: { ...filters, words: filters.words ? filters.words.map((w) => w.text) : undefined }, rows: written },
   });
   return written;
 };
 
-module.exports = { bookingStatusTabs, LOG_WORDS, list, getOne, prepareExport, writeExport, shapeRow, hostEarnsCents, ledgerKey, keyCandidates, statusOf, STATUS_LABELS, PAYMENT_LABELS, CANCELLED_BY_LABELS };
+module.exports = { bookingStatusTabs, LOG_WORDS, fromUtc, list, getOne, prepareExport, writeExport, shapeRow, hostEarnsCents, ledgerKey, keyCandidates, statusOf, STATUS_LABELS, PAYMENT_LABELS, CANCELLED_BY_LABELS };

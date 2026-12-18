@@ -15,8 +15,13 @@ const prefix = (kind, id) => "admin.columns." + kind + "." + id + ".";
 async function read(userId, roleId, permissions, candidate) {
   const personal = prefix("user", userId);
   const role = prefix("role", roleId);
+  // Older installations may have duplicate keys. A reset must supersede prior choices and count as one list.
   const [rows] = await sequelize.query(
-    "SELECT config_key, config_value FROM dtm_configuration WHERE config_key = :enabled OR config_key LIKE :personal OR config_key LIKE :role",
+    `SELECT config_key, config_value FROM dtm_configuration JOIN (
+      SELECT MAX(id) AS latest_id FROM dtm_configuration
+      WHERE config_key = :enabled OR config_key LIKE :personal OR config_key LIKE :role
+      GROUP BY config_key
+    ) AS scoped ON dtm_configuration.id = scoped.latest_id`,
     { replacements: { enabled, personal: personal + "%", role: role + "%" } }
   );
   const result = { enabled: true, personal: {}, defaults: {} };

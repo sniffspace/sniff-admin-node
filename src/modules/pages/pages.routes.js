@@ -19,6 +19,24 @@ const onePicture = (req, res, next) =>
 const router = express.Router();
 router.use(requireAdmin);
 router.get("/", requirePermission("pages.view"), validate(v.list, "query"), controller.list);
+const brochures = require("./pages.brochures");
+const pdf = require("./pages.brochures.pdf");
+/**
+ * Requires an address and size only for linked documents. Uploads supply both on the server.
+ * @param {object} req - Authorised request with an optional document.
+ * @param {object} res - Express response.
+ * @param {Function} next - Continue with a validated publication.
+ * @returns {void} Continues or sends a field error.
+ */
+const validateBrochure = (req, res, next) => {
+  const edit = Boolean(req.validParams?.id);
+  const schema = req.file ? (edit ? brochures.replace : brochures.upload) : (edit ? brochures.update : brochures.create);
+  return validate(schema)(req, res, next);
+};
+router.get("/brochure/items", requirePermission("pages.view"), brochures.handle);
+router.post("/brochure/items", requirePermission("pages.edit"), pdf.readFile, validateBrochure, brochures.handle);
+router.put("/brochure/items/:id", requirePermission("pages.edit"), validate(brochures.params, "params"), pdf.readFile, validateBrochure, brochures.handle);
+router.put("/brochure/items/:id/visibility", requirePermission("pages.edit"), validate(brochures.params, "params"), validate(brochures.visibility), brochures.handle);
 const faq = require("./pages.faq");
 router.get("/home/faqs", requirePermission("pages.view"), validate(faq.query,"query"), faq.handle);
 router.get("/home/faqs/:id", requirePermission("pages.view"), validate(faq.params,"params"), faq.handle);

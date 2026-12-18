@@ -45,6 +45,23 @@ router.get("/:id", requirePermission("bookings.view"), validate(v.idParam, "para
 router.get("/:id/payment", requirePermission("bookings.view", "finance.view"), validate(v.idParam, "params"), controller.paymentDetails);
 router.get("/:id/messages", requirePermission("bookings.view", "chat.view"), validate(v.idParam, "params"), validate(v.messagesQuery, "query"), controller.messages);
 router.get("/:id/history", requirePermission("bookings.view"), validate(v.idParam, "params"), validate(v.historyQuery, "query"), controller.history);
+/**
+ * @swagger
+ * /api/bookings/{id}/refund-history:
+ *   get:
+ *     summary: Refund history of one booking - every money action an admin took on it, newest first
+ *     description: Read from the admin rows of dtm_booking_logs (refund recorded, cancelled with settlement, credit taken back, host credited, refund marked as sent, refund closed). Each row has `label`, `at` (Sydney clock), `by` (the admin; masked until the access code), `reason`, `moves` (account guest / host / gift_card, direction credit / debit, amount_cents), and `sent` or `closed_cents` where they apply. At most 50 rows; `truncated` says there were more. Nothing is written.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+ *     responses:
+ *       200: { description: The refund history }
+ *       400: { description: Invalid booking id }
+ *       401: { description: Sign-in required }
+ *       403: { description: Permission required (bookings.view) }
+ *       404: { description: No such booking }
+ */
+router.get("/:id/refund-history", requirePermission("bookings.view"), validate(v.idParam, "params"), controller.refundHistory);
 
 /* Cancel: first what it would do (nothing written), then the cancellation itself with the preview's fingerprint. */
 router.get("/:id/cancellation", requirePermission("bookings.cancel"), validate(v.idParam, "params"), validate(v.cancellationQuery, "query"), controller.cancellationPreview);

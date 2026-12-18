@@ -372,7 +372,8 @@ test("2FA: the right code signs in (method password_email_otp) and cannot be use
   assert.equal(ok.body.data.status, "signed_in");
   assert.equal(ok.body.data.user.email, REAL[2].email);
   assert.equal(db.tables.LoginLog.at(-1).login_method, "password_email_otp");
-  assert.equal(db.tables.OtpVerify[0].last_otp_verified, code);
+  assert.equal(db.tables.OtpVerify[0].last_otp_verified, "verified");
+  assert.notEqual(db.tables.OtpVerify[0].last_otp_verified, code);
   assert.equal(db.tables.OtpSession[0].status, 1);
 
   const again = await verify(challenge, code);

@@ -27,4 +27,71 @@ async function finishSearchPage(rows, limit, offset, count) {
   return { rows: rows.slice(0, limit), total };
 }
 
-module.exports = { containsPattern, spacePhraseSql, finishSearchPage };
+/* The admin's list search rule (owner, 18 Dec 2026: "96B" found nothing although booking 50096B exists, and every
+   module should search like full text): every word typed must be found, anywhere inside a name, code or reference,
+   in any order. A MySQL FULLTEXT index cannot do this - it matches whole words, so "96B" is not found inside
+   "50096B" - and a LIKE over the searched columns of these tables answers in milliseconds. */
+const MAX_WORDS = 5;
+
+/**
+ * Tidies what was typed: one space between words, none at either end, and a leading "#" dropped in front of a
+ * code, because the lists print a booking as "#50096B".
+ *
+ * @param {string} input - The search as typed.
+ * @returns {string} The tidied search.
+ */
+function cleanSearch(input) {
+  return String(input || '').replace(/\s+/g, ' ').trim().replace(/^#+\s*(?=\d)/, '');
+}
+
+/**
+ * The words of a search, each to be found somewhere in the record: a leading "#" in front of a code dropped, the
+ * same word asked once, at most five words.
+ *
+ * @param {string} input - The search as typed.
+ * @returns {string[]} The words, in the order typed.
+ */
+function searchWords(input) {
+  const seen = new Set();
+  const words = [];
+  for (const raw of cleanSearch(input).split(' ')) {
+    const word = raw.replace(/^#+(?=\d)/, '');
+    if (!word || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    words.push(word);
+    if (words.length === MAX_WORDS) break;
+  }
+  return words;
+}
+
+/**
+ * Escapes the LIKE wildcards in text, so what the admin typed is matched literally.
+ *
+ * @param {string} text - Typed text.
+ * @returns {string} The text with %, _ and \ escaped.
+ */
+function escapeLike(text) {
+  return String(text).replace(/[\\%_]/g, ch => '\\' + ch);
+}
+
+/**
+ * The LIKE pattern that finds a word anywhere inside a value.
+ *
+ * @param {string} word - One search word.
+ * @returns {string} The escaped word between SQL wildcards.
+ */
+function anywhere(word) {
+  return '%' + escapeLike(word) + '%';
+}
+
+/**
+ * True for a word of digits only, which also names a record by its id.
+ *
+ * @param {string} word - One search word.
+ * @returns {boolean} Whether the word is a whole number of at most ten digits.
+ */
+function isNumber(word) {
+  return /^\d{1,10}$/.test(String(word));
+}
+
+module.exports = { containsPattern, spacePhraseSql, finishSearchPage, MAX_WORDS, cleanSearch, searchWords, escapeLike, anywhere, isNumber };

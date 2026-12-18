@@ -54,7 +54,7 @@ const wordsRefused = (checked) => ({ ...blocksRefused(checked), type: "words_inv
  * @param {{kind: string}} entry - The entry.
  * @returns {{savedSections: boolean}} The option for checkBlocks().
  */
-const placing = (entry) => ({ savedSections: entry.kind === "page" || entry.kind === "template", sitePart: entry.kind === "shared_part" && require("./builder.navigation").partKeys.has(entry.key) ? entry.key : null });
+const placing = (entry) => ({ savedSections: entry.kind === "page" || entry.kind === "template" || (entry.kind === "shared_part" && require("./builder.navigation").partKeys.has(entry.key)), sitePart: entry.kind === "shared_part" && require("./builder.navigation").partKeys.has(entry.key) ? entry.key : null });
 /**
  * What publish and schedule run on the stored draft: the full check, required fields included.
  * Blocks and a screen's words (P2.3c) are checked here; a component's definition gets its own check

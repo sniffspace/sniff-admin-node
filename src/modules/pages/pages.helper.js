@@ -226,8 +226,15 @@ const tokenOf = (draft) => (draft ? `${Number(draft.version)}.${Number(draft.rev
 /* The page's key in dtm_page's unique key main_entry (kind ':' entry_key). */
 const entryOf = (key) => `page:${key}`;
 const sha256 = (value) => crypto.createHash("sha256").update(value, "utf8").digest("hex");
-/** An admin's name as dtm_user holds it (as WordPress names a post's author), or "Admin <id>" when the user is gone. */
-const nameOf = (first, last, id) => (id === null || id === undefined ? "" : log.displayName({ firstname: first, lastname: last }) || `Admin ${id}`);
+/**
+ * Names the admin who saved or published a version, as dtm_user holds the name (as WordPress names a post's author).
+ *
+ * @param {?string} first - The admin's first name, when the user still exists.
+ * @param {?string} last - The admin's last name.
+ * @param {?number} id - Who saved it; 0 marks the original import, which nobody made.
+ * @returns {string} The name, "Admin <id>" for a user who is gone, or "" when nobody is recorded.
+ */
+const nameOf = (first, last, id) => (id === null || id === undefined || Number(id) <= 0 ? "" : log.displayName({ firstname: first, lastname: last }) || `Admin ${id}`);
 const isSet = (value) => value !== null && value !== undefined;
 /* A raw INSERT answers [insertId, affectedRows] (Sequelize, mysql); a result header is read too. */
 const insertIdOf = ([first]) => Number(first && typeof first === "object" ? first.insertId : first);

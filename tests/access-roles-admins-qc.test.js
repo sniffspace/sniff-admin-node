@@ -196,10 +196,11 @@ test("PUT /roles/:id: full access on/off; exclude roles are refused; unknown and
   const full = await admin.put("/api/roles/7", { full_access: true });
   assert.equal(full.status, 200);
   assert.equal(db.tables.Roll.find((r) => r.id === 7).access_type, "all");
-  const back = await admin.put("/api/roles/7", { full_access: false, permissions: ["dogs.view"] });
+  const back = await admin.put("/api/roles/7", { full_access: false, permissions: ["spaces.view"] });
   assert.equal(back.status, 200);
   assert.equal(db.tables.Roll.find((r) => r.id === 7).access_type, "selected");
-  assert.deepEqual(back.body.data.role.permissions, []);
+  assert.deepEqual(back.body.data.role.permissions, ["spaces.view"]);
+  assert.deepEqual(grantsOf(7), [152]);
   assert.equal((await admin.put("/api/roles/8", { name: "X Y" })).status, 409);
   assert.equal((await admin.put("/api/roles/6", { name: "X Y" })).status, 404);
   assert.equal((await admin.put("/api/roles/999", { name: "X Y" })).status, 404);

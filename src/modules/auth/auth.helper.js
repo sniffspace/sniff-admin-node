@@ -146,8 +146,8 @@ const finishSignIn = async ({ user, role, permissions, realEmail, realLastname, 
   try {
     /* dtm_user holds Sydney wall-clock times (PHP date()); a UTC Date here would read 10-11 hours early. */
     await models.User.update({ last_login_time: siteNow() }, { where: { id: user.id } });
-  } catch (error) {
-    console.error(`[auth] last_login_time not updated for ${user.id}: ${error && error.message}`);
+  } catch {
+    console.error("[auth] Last sign-in time could not be updated.");
   }
   await log.writeActivity({
     user,
@@ -174,7 +174,7 @@ const signIn = async ({ email, password, timezone }, req) => {
 
   const checked = await laravel.checkEmailPassword(email, password);
   if (checked.result === "unavailable") {
-    console.error(`[auth] Laravel password check unavailable: ${checked.reason}`);
+    console.error("[auth] Password check unavailable.");
     return fail(503, "service_unavailable", MSG.unavailable);
   }
   if (checked.result === "invalid") {
@@ -200,7 +200,7 @@ const signIn = async ({ email, password, timezone }, req) => {
 
   const created = await createAndSendCode({ user, realEmail });
   if (!created.sent.sent && !created.sent.blocked) {
-    console.error(`[auth] sign-in code email failed for ${user.id}: ${created.sent.reason}`);
+    console.error("[auth] Sign-in code delivery failed.");
     return fail(502, "send_failed", MSG.codeNotSent);
   }
   const challengeId = signChallenge({
@@ -223,37 +223,72 @@ const signIn = async ({ email, password, timezone }, req) => {
   });
 };
 
+/**
+ * Checks that the signed challenge still owns an open code and attempt counter.
+ *
+ * @param {object} claims Verified challenge claims.
+ * @returns {Promise<object>} The two bound records or an error response.
+ */
+const pendingChallenge = async (claims) => {
+  const otpRow = await models.OtpVerify.findByPk(claims.otp);
+  if (!otpRow || String(otpRow.user_id) !== claims.sub || String(otpRow.session_id) !== String(claims.os)) {
+    return fail(401, "challenge_expired", MSG.challengeExpired);
+  }
+  const otpSession = await models.OtpSession.findByPk(otpRow.session_id);
+  if (!otpSession) return fail(401, "challenge_expired", MSG.challengeExpired);
+  if (otpRow.last_otp_verified || Number(otpSession.status) !== 0) return fail(401, "code_used", MSG.codeUsed);
+  if (Number(otpSession.attempt) >= otpMaxAttempts()) return fail(429, "code_locked", MSG.codeLocked);
+  return { otpRow, otpSession };
+};
+
+/**
+ * Serialises simultaneous attempts against one counter, including across workers.
+ *
+ * @param {object} current Current audit row.
+ * @param {boolean} matches Whether the submitted code matches the active challenge.
+ * @returns {Promise<object|null>} A rejection or null for the only successful claim.
+ */
+const recordAttempt = async (current, matches) => {
+  const limit = otpMaxAttempts();
+  let row = current;
+  for (let retries = 0; retries < limit; retries += 1) {
+    if (!row || Number(row.status) !== 0) return fail(401, "code_used", MSG.codeUsed);
+    const attempts = Number(row.attempt);
+    if (!Number.isSafeInteger(attempts) || attempts < 0 || attempts >= limit) break;
+    const next = attempts + 1;
+    const changes = matches
+      ? { status: 1, logs: await appendOtpLog(row, "Code verified - admin panel sign-in") }
+      : { attempt: String(next), logs: await appendOtpLog(row, `Wrong code entered (attempt ${next})`) };
+    const [updated] = await models.OtpSession.update(changes, { where: { id: row.id, status: 0, attempt: row.attempt } });
+    if (updated === 1) {
+      if (matches) return null;
+      if (next >= limit) break;
+      return fail(400, "code_wrong", MSG.codeWrong(limit - next), { tries_left: limit - next });
+    }
+    row = await models.OtpSession.findByPk(row.id);
+  }
+  return fail(429, "code_locked", MSG.codeLocked);
+};
+
 const verifyCode = async ({ challenge_id: challengeId, code }, req) => {
   const claims = readChallenge(challengeId);
   if (!claims) return fail(401, "challenge_expired", MSG.challengeExpired);
 
-  const otpRow = await models.OtpVerify.findByPk(claims.otp);
-  const otpSession = otpRow ? await models.OtpSession.findByPk(otpRow.session_id) : null;
-  if (!otpRow || !otpSession || String(otpRow.user_id) !== String(claims.sub)) return fail(401, "challenge_expired", MSG.challengeExpired);
-  if (otpRow.last_otp_verified) return fail(401, "code_used", MSG.codeUsed);
-
-  const attempts = Number(otpSession.attempt) || 0;
-  if (attempts >= otpMaxAttempts()) return fail(429, "code_locked", MSG.codeLocked);
-  if (Date.now() > Number(claims.oexp)) return fail(400, "code_expired", MSG.codeExpired);
+  const pending = await pendingChallenge(claims);
+  if (!pending.otpRow) return pending;
+  const { otpRow, otpSession } = pending;
+  if (!Number.isFinite(claims.oexp) || Date.now() >= claims.oexp) return fail(400, "code_expired", MSG.codeExpired);
 
   const given = Buffer.from(String(code));
   const expected = Buffer.from(String(otpRow.otp));
   const matches = given.length === expected.length && crypto.timingSafeEqual(given, expected);
-  if (!matches) {
-    const nowAttempts = attempts + 1;
-    await models.OtpSession.update(
-      { attempt: String(nowAttempts), logs: await appendOtpLog(otpSession, `Wrong code entered (attempt ${nowAttempts})`) },
-      { where: { id: otpSession.id } },
-    );
-    const left = otpMaxAttempts() - nowAttempts;
-    if (left <= 0) return fail(429, "code_locked", MSG.codeLocked);
-    return fail(400, "code_wrong", MSG.codeWrong(left), { tries_left: left });
-  }
+  if (!matches) return recordAttempt(otpSession, false);
 
-  // Single use: claim the code before anything else can.
-  const [claimed] = await models.OtpVerify.update({ last_otp_verified: String(code) }, { where: { id: otpRow.id, last_otp_verified: null } });
+  // Resends and verification compete for the same slot without copying the code into history.
+  const [claimed] = await models.OtpVerify.update({ last_otp_verified: "verified" }, { where: { id: otpRow.id, last_otp_verified: null } });
   if (claimed !== 1) return fail(401, "code_used", MSG.codeUsed);
-  await models.OtpSession.update({ status: 1, logs: await appendOtpLog(otpSession, "Code verified - admin panel sign-in") }, { where: { id: otpSession.id } });
+  const rejection = await recordAttempt(otpSession, true);
+  if (rejection) return rejection;
 
   const eligible = await session.signInEligibility(Number(claims.sub));
   if (!eligible.ok) {
@@ -280,11 +315,25 @@ const resendCode = async ({ challenge_id: challengeId }) => {
   if (waited < RESEND_COOLDOWN_SECONDS) return fail(429, "resend_wait", MSG.resendWait(RESEND_COOLDOWN_SECONDS - waited), { resend_after_seconds: RESEND_COOLDOWN_SECONDS - waited });
   if (Number(claims.resends) >= MAX_RESENDS) return fail(429, "resend_limit", MSG.resendLimit);
 
-  const user = await models.User.findByPk(Number(claims.sub), { attributes: ["id"] });
-  if (!user) return fail(401, "challenge_expired", MSG.challengeExpired);
+  const pending = await pendingChallenge(claims);
+  if (!pending.otpRow) return pending;
+  const eligible = await session.signInEligibility(Number(claims.sub));
+  if (!eligible.ok) return fail(401, "challenge_expired", MSG.challengeExpired);
+  const id = pending.otpRow.id;
+  const [retired] = await models.OtpVerify.update({ last_otp_verified: "replaced" }, { where: { id, last_otp_verified: null } });
+  if (retired !== 1) return fail(401, "code_used", MSG.codeUsed);
 
-  const created = await createAndSendCode({ user, realEmail: claims.em, otpSessionId: claims.os, resend: true });
-  if (!created.sent.sent && !created.sent.blocked) return fail(502, "send_failed", MSG.codeNotSent);
+  let created;
+  try {
+    created = await createAndSendCode({ user: eligible.user, realEmail: claims.em, otpSessionId: claims.os, resend: true });
+  } catch {
+    console.error("[auth] Sign-in code replacement failed.");
+  }
+  if (!created?.sent?.sent && !created?.sent?.blocked) {
+    // No replacement token was issued. The previous challenge retains its original expiry.
+    await models.OtpVerify.update({ last_otp_verified: null }, { where: { id, last_otp_verified: "replaced" } });
+    return fail(502, "send_failed", MSG.codeNotSent);
+  }
 
   const next = signChallenge({
     sub: claims.sub,
@@ -311,8 +360,8 @@ const signOut = async (req) => {
   identityAccess.revoke(req.adminAuthId);
   try {
     await session.endSession(req.adminAuthId);
-  } catch (error) {
-    console.error(`[auth] session ${req.adminAuthId} not closed: ${error && error.message}`);
+  } catch {
+    console.error("[auth] Session could not be closed.");
   }
   await log.writeLogin({
     userId: req.admin.id,
@@ -353,7 +402,7 @@ const signInWithAuthApp = async ({ chkkey, token, timezone }, req) => {
   const userId = Number(row.user_id);
   const checked = await laravel.checkUserAuth(userId, token);
   if (checked.result === "unavailable") {
-    console.error(`[auth] Laravel token check unavailable: ${checked.reason}`);
+    console.error("[auth] Identity token check unavailable.");
     return fail(503, "service_unavailable", MSG.unavailable);
   }
   if (checked.result !== "valid" || checked.user.id !== userId) return fail(401, "link_invalid", MSG.linkInvalid);

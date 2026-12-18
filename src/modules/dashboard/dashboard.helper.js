@@ -190,7 +190,7 @@ const filterOptions = {
   })),
 };
 
-const METHODS = new Map([['0', 'PayPal'], ['1', 'Stripe'], ['2', 'Wallet'], ['3', 'Nothing to pay']]);
+const METHODS = new Map([['0', 'PayPal'], ['1', 'Stripe'], ['2', 'Wallet'], ['3', 'No payment']]);
 const STATUS = new Map([['1', 'Confirmed'], ['3', 'Cancelled'], ['4', 'Completed']]);
 
 /**

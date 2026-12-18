@@ -187,15 +187,16 @@ test("filters reach SQL exactly: statuses, people, money, links, reviews", () =>
 });
 
 test("search: a number is a booking (never a name scan); words search names, codes and the identity index", () => {
-  const n = buildWhere({ search: "500185", code_ids: [185, 197] });
-  assert.match(n.where, /\(b\.id IN \(:codeIds\) OR b\.id = :num\)/);
+  /* Owner, 18 Dec 2026: a code is matched anywhere, not only from its start, and every word must be found. */
+  const n = buildWhere({ search: "500185", words: [{ text: "500185" }], word_codes: [[185, 197]] });
+  assert.match(n.where, /\(b\.id IN \(:codeIds0\) OR b\.id = :num0\)/);
   assert.doesNotMatch(n.where, /LIKE/);
-  const many = buildWhere({ search: "5" });
-  assert.match(many.where, /b\.booking_id LIKE :codePrefix OR b\.id = :num/, "thousands of codes keep the plain prefix");
-  assert.equal(many.replacements.codePrefix, "5%");
-  const words = buildWhere({ search: "50%_park", people_ids: [700], code_ids: [] });
-  assert.match(words.where, /b\.space_name LIKE :like COLLATE utf8mb4_unicode_ci OR b\.user_name LIKE :like COLLATE utf8mb4_unicode_ci OR b\.space_owner_name LIKE :like COLLATE utf8mb4_unicode_ci OR b\.user_id IN \(:peopleIds\) OR b\.space_owner_id IN \(:peopleIds\)/);
-  assert.equal(words.replacements.like, "%50\\%\\_park%", "LIKE wildcards typed by the admin are matched literally");
+  const many = buildWhere({ search: "5", words: [{ text: "5" }] });
+  assert.match(many.where, /b\.booking_id LIKE :code0 OR b\.id = :num0/, "thousands of codes keep the plain LIKE");
+  assert.equal(many.replacements.code0, "%5%");
+  const words = buildWhere({ search: "50%_park", words: [{ text: "50%_park", people: [700] }], word_codes: [[]] });
+  assert.match(words.where, /b\.space_name LIKE :like0 COLLATE utf8mb4_unicode_ci OR b\.user_name LIKE :like0 COLLATE utf8mb4_unicode_ci OR b\.space_owner_name LIKE :like0 COLLATE utf8mb4_unicode_ci OR b\.user_id IN \(:people0\) OR b\.space_owner_id IN \(:people0\)/);
+  assert.equal(words.replacements.like0, "%50\\%\\_park%", "LIKE wildcards typed by the admin are matched literally");
 });
 
 test("toFilters: booked days become UTC instants; identity searched for words and long numbers only; down = notice", async () => {
@@ -205,7 +206,7 @@ test("toFilters: booked days become UTC instants; identity searched for words an
   assert.equal(f.booked_from, "2026-09-30 14:00:00", "Sydney midnight 1 Oct (AEST) is 14:00 UTC the day before");
   assert.equal(f.booked_to_exclusive, "2026-10-23 13:00:00", "Sydney midnight 24 Oct (AEDT) is 13:00 UTC");
   assert.equal(f.date_to_exclusive, "2026-11-01");
-  assert.deepEqual(f.people_ids, [700]);
+  assert.deepEqual(f.words, [{ text: "evans", people: [700] }]);
   calls = [];
   await a.get("/api/bookings?search=5001");
   assert.equal(calls.filter((c) => c.name === "search").length, 0, "a short number is only a booking");
@@ -238,9 +239,9 @@ test("one pass: the total is the sum of the chosen statuses; deleted ids and cod
     const page = seen.filter((s) => /FROM \(SELECT b\.id FROM dtm_booking b/.test(s.sql)).at(-1);
     assert.ok(page, "deferred join: ids first, then the page's rows");
     assert.match(page.sql, /b\.id NOT IN \(:deletedIds\)/);
-    assert.match(page.sql, /b\.id IN \(:codeIds\)/);
+    assert.match(page.sql, /b\.id IN \(:codeIds0\)/);
     assert.match(page.sql, /ORDER BY \(b\.booking_date IS NULL OR b\.booking_date < '1000-01-01'\), b\.booking_date ASC, b\.id ASC LIMIT :limit OFFSET :offset/);
-    assert.deepEqual([page.r.deletedIds, page.r.codeIds, page.r.offset], [[12], [185], 50]);
+    assert.deepEqual([page.r.deletedIds, page.r.codeIds0, page.r.offset], [[12], [185], 50]);
     for (const s of seen) assert.match(s.sql, /MAX_EXECUTION_TIME/, "every read has the time cap");
   } finally {
     sequelize.query = real;
@@ -572,6 +573,43 @@ test("record: a host entry's paid-out day is the Sydney day it was paid", async 
     assert.equal(res.body.data.host_ledger[0].paid_out, true);
     assert.equal(res.body.data.host_ledger[0].paid_day, "2026-11-02");
     assert.equal(res.body.data.host_ledger[0].paid_space_time, "02/11/2026, 7:56 am UTC+11:00", "the same moment on the booking's recorded offset");
+  } finally {
+    Object.assign(queries, keep);
+  }
+});
+
+/* Owner, 18 Dec 2026: the "Paid by" filter's "Nothing to pay" is "No payment", and a row says the same. */
+test("list: a booking with nothing paid through a gateway reads 'No payment'", async () => {
+  queries.list = async () => ({ rows: [ROW({ payment_method: "3" })], total: 1, byStatus: [{ status: "1", n: 1 }] });
+  const res = await (await as(1)).get("/api/bookings");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.rows[0].payment, "free");
+  assert.equal(res.body.data.rows[0].payment_label, "No payment");
+});
+
+/* Owner, 18 Dec 2026, "Booking detail page what is 'Liable'?": it is who pays for a coupon - the platform or the host
+   (discount_liability 1 / 2). Every booking carries a liability value, so the record names it only for a coupon. */
+test("record: 'Discount paid by' names who carries a coupon, and nothing without one", async () => {
+  const keep = {};
+  const names = ["one", "dogs", "log", "reschedules", "reviews", "wallet", "hostLedger", "linked", "invitations", "chat", "giftCards"];
+  for (const k of names) keep[k] = queries[k];
+  for (const k of ["dogs", "log", "reschedules", "reviews", "wallet", "hostLedger", "linked", "invitations"]) queries[k] = async () => [];
+  queries.chat = async () => ({ messages: 0, last_at: null });
+  queries.giftCards = async () => ({ cards: [], history: [] });
+  const cases = [
+    [{ discount_id: 9, discount_type: "coupon", discountamout: "5.00", discount_liability: "2" }, "The host"],
+    [{ discount_id: 9, discount_type: "coupon", discountamout: "5.00", discount_liability: "1" }, "SniffSpace"],
+    [{ discount_id: 0, discount_type: "", discountamout: 0, discount_liability: "1" }, null],
+    [{ discount_id: 4, discount_type: "giftcard", discountamout: "21.00", discount_liability: "1" }, null],
+  ];
+  try {
+    const a = await as(1);
+    for (const [fields, expected] of cases) {
+      queries.one = async (id) => (id === 47062 ? ROW(fields) : null);
+      const res = await a.get("/api/bookings/47062");
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.money.liable, expected, JSON.stringify(fields));
+    }
   } finally {
     Object.assign(queries, keep);
   }

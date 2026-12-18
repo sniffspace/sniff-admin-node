@@ -57,10 +57,10 @@ const SQL = Object.freeze({
   RESTORE: "UPDATE dtm_page SET deleted_date = NULL, updated_by = :by, updated_date = :now WHERE main_entry = :entry AND deleted_date IS NOT NULL",
   /* Where a Saved section is used. Content is read only to be checked, so the index is named: only the rows that can
      show one are read. First a page's or a template's live content (idx_page_kind), */
-  USED_MAIN: `SELECT id, kind, entry_key, name, deleted_date, content FROM dtm_page FORCE INDEX (idx_page_kind) WHERE kind IN ('page', 'template') AND parent_id IS NULL AND content ${SHOWS_SAVED.replace("{c}", "content")}`,
+  USED_MAIN: `SELECT id, kind, entry_key, name, deleted_date, content FROM dtm_page FORCE INDEX (idx_page_kind) WHERE kind IN ('page', 'template', 'shared_part') AND parent_id IS NULL AND (content ${SHOWS_SAVED.replace("{c}", "content")} OR (content_type = 'edits' AND content LIKE '%saved!_section%' ESCAPE '!'))`,
   /* then their open drafts and scheduled versions (idx_page_schedule), never the published history, which only grows.
      These run only when an admin asks, or bins a Saved section. */
-  USED_VERSIONS: `SELECT m.id, m.kind, m.entry_key, m.name, m.deleted_date, v.state, v.version_no, v.content FROM dtm_page v FORCE INDEX (idx_page_schedule) JOIN dtm_page m ON m.id = v.parent_id AND m.kind IN ('page', 'template') WHERE v.kind = 'revision' AND v.state IN ('draft', 'scheduled') AND v.content ${SHOWS_SAVED.replace("{c}", "v.content")}`,
+  USED_VERSIONS: `SELECT m.id, m.kind, m.entry_key, m.name, m.deleted_date, v.state, v.version_no, v.content FROM dtm_page v FORCE INDEX (idx_page_schedule) JOIN dtm_page m ON m.id = v.parent_id AND m.kind IN ('page', 'template', 'shared_part') WHERE v.kind = 'revision' AND v.state IN ('draft', 'scheduled') AND (v.content ${SHOWS_SAVED.replace("{c}", "v.content")} OR (m.content_type = 'edits' AND v.content LIKE '%saved!_section%' ESCAPE '!'))`,
 });
 
 /* The list's columns, each sorted on the server; every order ends on the id so paging never repeats a row. */
@@ -203,6 +203,11 @@ function showsSaved(content, key) {
   let parsed;
   try {
     parsed = JSON.parse(content);
+    if (Array.isArray(parsed)) {
+      const field = parsed.find(edit => edit?.path === "page/builder_layout" && edit.format === "layout");
+      if (!field) return false;
+      parsed = { sections: JSON.parse(field.value).blocks };
+    }
   } catch {
     // Content sniff-node can't read shows nothing at all, so it shows no Saved section either.
     return false;

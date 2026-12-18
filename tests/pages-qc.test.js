@@ -1079,6 +1079,16 @@ test("P1.5: a version saved or published by an admin no longer in dtm_user is na
   assert.deepEqual([page.live.published_by_name, page.draft.updated_by_name, page.history[0].published_by_name], ["Admin 99", "Admin 98", "Admin 99"]);
 });
 
+test("P1.5: a version from the original import (admin id 0, nobody) carries no name, so the screen says 'an admin'", async () => {
+  seed({ version: 1, state: "published", edits: [], by: 0 });
+  seed({ version: 2, state: "draft", edits: [], by: 0 });
+  const admin = await as(1);
+  const row = (await admin.get("/api/pages")).body.data.rows.find((r) => r.key === "about");
+  assert.deepEqual([row.live.published_by_name, row.draft.updated_by_name], ["", ""]);
+  const page = (await admin.get("/api/pages/about")).body.data;
+  assert.deepEqual([page.live.published_by_name, page.draft.updated_by_name, page.history[0].published_by_name], ["", "", ""]);
+});
+
 test("P1.5: a database fault that is not the missing builder columns fails loudly, never as 'not set up'", async () => {
   const admin = await as(1);
   for (const error of [

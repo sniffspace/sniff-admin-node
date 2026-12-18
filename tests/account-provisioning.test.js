@@ -36,7 +36,9 @@ beforeEach(() => {
     main = values;
     return 811;
   });
+  const { configuration } = require("./provisioning-store.fixture").storage();
   mock.method(sequelize, "query", async (sql, options) => {
+    if (sql.includes("dtm_configuration")) return configuration(sql, options);
     assert.ok(options.transaction);
     if (sql.startsWith("SELECT")) return [[]];
     assert.match(sql, /^UPDATE dtm_user SET accountid/);
@@ -48,7 +50,7 @@ beforeEach(() => {
     if (fail === path) return { ok: false, reason: "network" };
     let body;
     if (path === "/api/reactexistmail") {
-      body = remoteId ? { status: "1", flag: "exist", data: { userid: String(remoteId), email } } : { status: "0", flag: "not", message: "Email not found" };
+      body = remoteId ? { status: "1", flag: "exist", data: { userid: String(remoteId), email, lastname: profile.lastname, mobile: profile.mobile } } : { status: "0", flag: "not", message: "Email not found" };
     } else if (path === "/api/register") {
       register = fields;
       remoteId = fail === "other" ? 844 : fields.userid;
@@ -56,6 +58,9 @@ beforeEach(() => {
     } else if (path === "/api/updateEmailVerification") {
       assert.equal(Number(fields.userid), 811);
       body = { status: "1" };
+    } else if (path === "/api/checkemail") {
+      assert.equal(fields.email, email);
+      body = { status: "1", flag: "exist", data: { id: String(remoteId), emailverification: "1" } };
     } else throw new Error("Unexpected identity request");
     return { ok: true, httpStatus: 200, body };
   });
@@ -215,7 +220,8 @@ test("only the identity store gets the admin password and the local role is expl
   assert.equal(main.password, "", "the local account cannot contain the administrator's password");
   assert.equal(main.is_2fa_enable, "1");
   assert.equal(main.emailverification, "1");
-  assert.equal(laravel.client.postForm.mock.calls.at(-1).arguments[0], "/api/updateEmailVerification");
+  assert.deepEqual(laravel.client.postForm.mock.calls.slice(-2).map(call => call.arguments[0]),
+    ["/api/updateEmailVerification", "/api/checkemail"]);
   assert.equal(main.newsletter_subscribe, 0);
   assert.equal(register.roll_id, 6);
   assert.equal(register.signupPass, input.password);

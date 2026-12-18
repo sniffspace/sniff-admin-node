@@ -145,16 +145,19 @@ const createRole = async ({ name, permissions = [] }, admin) => {
 
   if (!(await mayManage(admin, [], permissions))) return outsideRole();
   const now = siteNow();
-  const role = await models.tx.run(async (transaction) => {
+  const { role, error } = await models.tx.run(async (transaction) => {
+    const grants = await prepareGrants(permissions, transaction);
+    if (grants.error) return grants;
     // Same row myAdmin's access_edit creates: an admin-level role with a selected list.
     const id = await models.sequence.nextRoleId(transaction);
     const created = await models.Roll.create(
       { id, name: name.trim(), access_level: "admin", access_type: "selected", created_date: now, updated_date: now },
       { transaction },
     );
-    await writeGrants(created.id, permissions, transaction);
-    return created;
+    await writeGrants(created.id, grants, transaction);
+    return { role: created };
   });
+  if (error) return error;
   await log.writeActivity({ user: admin.user, logType: "Admin role created", description: `Role “${role.name}” created`, newData: { name: role.name, permissions } });
   const result = await getRole(role.id);
   return ok(`Role “${role.name}” has been created.`, "role_created", result.data, 201);
@@ -163,14 +166,35 @@ const createRole = async ({ name, permissions = [] }, admin) => {
 const unassignableMessage = (keys) =>
   `${keys.join(", ")} ${keys.length === 1 ? "is" : "are"} only available to full-access roles.`;
 
-/** Rewrites only the managed action rows of a role; everything else it holds is kept. */
-const writeGrants = async (rollId, permissions, transaction) => {
-  const managed = await models.ModuleAction.findAll({ attributes: ["id", "module_key", "action"], raw: true });
+/**
+ * Checks the installed actions before changing the role or replacing its existing grants.
+ * @param {string[]} permissions - Requested permissions for a selected role.
+ * @param {object} transaction - Current role save transaction.
+ * @returns {Promise<object>} Action IDs to replace, or a validation failure for unavailable permissions.
+ */
+const prepareGrants = async (permissions, transaction) => {
+  const managed = await models.ModuleAction.findAll({ attributes: ["id", "module_key", "action"], raw: true, transaction });
+  const available = new Set(permissionsForRole({ access_type: "selected" }, managed));
+  const unavailable = permissions.filter(key => !available.has(key));
+  if (unavailable.length) {
+    return { error: fail(400, "validation", "Some selected permissions are unavailable. Refresh the role and try again.",
+      { field: "permissions", permissions: unavailable }) };
+  }
   const managedSet = new Set(MANAGED_PAIRS);
   const managedIds = managed.filter((a) => managedSet.has(pairKey(a.module_key, a.action))).map((a) => a.id);
   const wantedPairs = new Set(permissions.flatMap((p) => ACTIONS[p].map(([m, a]) => pairKey(m, a))));
   const wantedIds = [...new Set(managed.filter((a) => wantedPairs.has(pairKey(a.module_key, a.action))).map((a) => a.id))];
+  return { managedIds, wantedIds };
+};
 
+/**
+ * Replaces the role's managed actions while preserving its other links.
+ * @param {number} rollId - Role being saved.
+ * @param {object} grants - Validated action IDs from the current installation.
+ * @param {object} transaction - Current role save transaction.
+ * @returns {Promise<void>} Resolves after all action rows have been saved.
+ */
+const writeGrants = async (rollId, { managedIds, wantedIds }, transaction) => {
   if (managedIds.length) await models.RollAction.destroy({ where: { roll_id: rollId, action_id: managedIds }, transaction });
   if (wantedIds.length) await models.RollAction.bulkCreate(wantedIds.map((action_id) => ({ roll_id: rollId, action_id })), { transaction });
 };
@@ -203,13 +227,16 @@ const updateRole = async (id, { name, permissions, full_access: fullAccess }, ad
     return fail(409, "last_full_access", "At least one active full-access administrator must remain. Give another role full access first.");
   }
 
-  await models.tx.run(async (transaction) => {
+  const error = await models.tx.run(async (transaction) => {
+    const grants = nextFull ? null : await prepareGrants(nextPermissions, transaction);
+    if (grants?.error) return grants.error;
     const fields = { updated_date: siteNow() };
     if (name !== undefined) fields.name = name.trim();
     fields.access_type = nextFull ? "all" : "selected";
     await models.Roll.update(fields, { where: { id: role.id }, transaction });
-    if (!nextFull) await writeGrants(role.id, nextPermissions, transaction);
+    if (grants) await writeGrants(role.id, grants, transaction);
   });
+  if (error) return error;
 
   const { role: after, catalogue } = (await getRole(role.id)).data;
   await log.writeActivity({

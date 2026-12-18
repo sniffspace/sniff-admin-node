@@ -425,9 +425,9 @@ test("P2.1f: the fixed reads and writes go through a key, and only where-used re
   }
   // Content is read only to be checked, so only rows that can show a Saved section are read: page and template main
   // rows, and open drafts and scheduled versions (idx_page_schedule), never the published history, which only grows.
-  assert.match(SQL.USED_MAIN, /^SELECT id, kind, entry_key, name, deleted_date, content FROM dtm_page FORCE INDEX \(idx_page_kind\) WHERE kind IN \('page', 'template'\) AND /);
+  assert.match(SQL.USED_MAIN, /^SELECT id, kind, entry_key, name, deleted_date, content FROM dtm_page FORCE INDEX \(idx_page_kind\) WHERE kind IN \('page', 'template', 'shared_part'\) AND /);
   assert.match(SQL.USED_VERSIONS, / FROM dtm_page v FORCE INDEX \(idx_page_schedule\) JOIN dtm_page m /);
-  assert.match(SQL.USED_VERSIONS, /JOIN dtm_page m ON m\.id = v\.parent_id AND m\.kind IN \('page', 'template'\) WHERE v\.kind = 'revision' AND v\.state IN \('draft', 'scheduled'\) AND /);
+  assert.match(SQL.USED_VERSIONS, /JOIN dtm_page m ON m\.id = v\.parent_id AND m\.kind IN \('page', 'template', 'shared_part'\) WHERE v\.kind = 'revision' AND v\.state IN \('draft', 'scheduled'\) AND /);
 });
 
 const ROLES = [

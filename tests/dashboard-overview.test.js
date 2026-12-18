@@ -240,7 +240,7 @@ test('summary joins real period totals to five newest authorised bookings and un
     processing_cents: 250, host_cents: 1900, stripe_cents: null, paypal_cents: null, net_cents: null });
   assert.deepEqual(overview.recent_bookings.map(row => row.id), [7, 4, 5, 2, 3]);
   assert.deepEqual(overview.recent_bookings[0], { id: 7, reference: '107B', space: 'North', state: 'NSW',
-    amount_cents: 0, via: 'Nothing to pay', status: 'Confirmed' });
+    amount_cents: 0, via: 'No payment', status: 'Confirmed' });
   assert.equal(overview.recent_bookings[3].amount_cents, 1650);
   assert.equal(overview.recent_bookings[3].via, 'Stripe');
   const queryCount = reads.length;

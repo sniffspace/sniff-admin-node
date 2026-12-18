@@ -10,6 +10,7 @@ const hostCredit = require("./bookings.hostcredit");
 const cancelOnly = require("./bookings.cancelonly");
 const refundBooking = require("./bookings.refundbooking");
 const bookingHistory = require("./bookings.history");
+const bookingRefundHistory = require("./bookings.refundhistory");
 const calendar = require("./bookings.calendar");
 const guestList = require("./bookings.guests");
 const { SORTS } = require("./bookings.queries");
@@ -147,6 +148,8 @@ const markSent = async (req, res) =>
 const closeRefund = async (req, res) =>
   answer(res, await refunds.closeRefund(req.validParams.id, req.validBody, actor(req)));
 
+/** GET /:id/refund-history - every money action an admin took on the booking, newest first. */
+const refundHistory = async (req, res) => answer(res, await bookingRefundHistory.refundHistory(req.validParams.id, revealed(req)));
 const history = async (req, res) => answer(res, await bookingHistory.history(req.validParams.id, req.validQuery.cursor, req.validQuery.details === 1 && revealed(req), req.validQuery.scope));
 
 /**
@@ -180,6 +183,7 @@ const paymentDetails = async (req, res) => {
 };
 module.exports = { guests, paymentDetails, creditAdjustment, refundPreview: async (req, res) => answer(res, await refundBooking.preview(req.validParams.id)), messages,
   history,
+  refundHistory,
   list,
   exportCsv,
   month,

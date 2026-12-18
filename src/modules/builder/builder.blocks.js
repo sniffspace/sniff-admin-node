@@ -69,7 +69,7 @@ const BLOCKS = Object.freeze({
   list: block("List", { items: items(200, { text: text(1000, "the text", { required: true }) }, "the items"), ordered: bool("numbered") }),
   badge: block("Badge", { text: text(60, "the text", { required: true }) }),
   quote: block("Quote", { text: text(2000, "the quote", { required: true }), name: text(150, "the name"), role: text(150, "the role") }),
-  video: block("Video", { source: choice(["storage", "youtube", "vimeo"], "where the video is", { required: true }), video_id: pattern(/^[A-Za-z0-9_-]{1,32}$/, "the video's id"), src: { kind: "video", label: "the video file" }, title: text(150, "the title", { required: true }), poster: picture("the cover picture") }),
+  video: block("Video", { source: choice(["storage", "youtube", "vimeo"], "a video address", { required: true }), video_id: pattern(/^[A-Za-z0-9_-]{1,32}$/, "the video's id"), src: { kind: "video", label: "the video file" }, title: text(150, "the title", { required: true }), poster: picture("the cover picture") }),
   table: block("Table", { rows: items(200, { cells: strings(20, 1000, "the cells") }, "the rows"), header: bool("first row is a heading") }),
   tabs: block("Tabs", { labels: strings(12, 80, "the tab names") }, true),
   accordion: block("Accordion", { labels: strings(50, 300, "the headings") }, true),
@@ -207,7 +207,9 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
         if (typeof value !== "string" || value.length > 500 || !((SHIPPED_PICTURE.test(value) && !value.includes("..")) || fromStorage(value))) add(path, "bad_picture", `${what} must be chosen from the picture library.`);
         return value;
       case "video":
-        if (typeof value !== "string" || value.length > 500 || !fromStorage(value, VIDEO_FILE)) add(path, "bad_video", `${what} must be chosen from the library.`);
+        if (typeof value !== "string" || value.length > 500 || /["'<>]/.test(value) || !fromStorage(value, VIDEO_FILE)) {
+          add(path, "bad_video", "Video: choose an HTTPS address for an MP4, WebM or MOV file from your media storage.");
+        }
         return value;
       case "embed": {
         const url = typeof value === "string" && value.length <= 2000 ? httpsUrl(value) : null;
@@ -333,6 +335,24 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
         }
       } else kept[key] = value[key];
     }
+    // The generic field list cannot express that each provider requires a different identifier.
+    if (value.type === "video" && kept.props) {
+      const { source, video_id: id, src, title } = kept.props;
+      if (publishing && typeof title === "string" && title && !title.trim()) {
+        add(path + ".props.title", "required", "Video: enter a title.");
+      }
+      if (source === "storage") {
+        if (!empty(id)) add(path + ".props.video_id", "bad_video", "Video: choose one video address.");
+        if (publishing && empty(src)) add(path + ".props.src", "required", "Video: enter a file address from your media storage.");
+      } else if (source === "youtube" || source === "vimeo") {
+        const provider = source === "youtube" ? "YouTube" : "Vimeo";
+        const valid = source === "youtube" ? /^[\w-]{11}$/ : /^[1-9]\d{0,11}$/;
+        if (!empty(src)) add(path + ".props.src", "bad_video", "Video: choose one video address.");
+        if ((publishing || !empty(id)) && !(typeof id === "string" && valid.test(id))) {
+          add(path + ".props.video_id", "bad_video", "Video: enter a valid " + provider + " video address.");
+        }
+      }
+    }
     // A block sent with no settings at all still owes its required ones.
     if (publishing && !Object.hasOwn(value, "props")) fields({}, spec.fields, `${path}.props`, name);
     return kept;
@@ -378,7 +398,7 @@ function checkBlocks(content, { mode = "draft", mediaOrigins = [], embedHosts = 
 }
 
 // Only offer block versions the visitor renderer draws. Stored pages can still contain newer blocks.
-const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote table tabs accordion gallery carousel show_more count home_feed news_list saved_section".split(" ");
+const EDITABLE_TYPES = "section box columns grid spacer divider heading text rich_text picture icon button link list badge quote video table tabs accordion gallery carousel show_more count home_feed news_list saved_section".split(" ");
 const editorBlocks = Object.fromEntries(EDITABLE_TYPES.map((type) => [type, BLOCKS[type]]));
 // Previously saved documents allow 24. The visitor feed accepts at most 20 per request.
 editorBlocks.news_list = {

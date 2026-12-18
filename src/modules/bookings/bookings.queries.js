@@ -51,6 +51,10 @@ const forgetDeleted = () => {
 
 const STATUS_CODES = Object.freeze({ upcoming: "1", cancelled: "3", completed: "4" });
 const PAYMENT_CODES = Object.freeze({ card: "1", paypal: "0", wallet: "2", free: "3" });
+/* The admin actions that move or settle money on a booking, each written with its ledger rows (refund history). */
+const REFUND_ACTIONS = Object.freeze(["REFUND_RECORDED", "CANCELLED", "CANCEL", "CREDIT_REVERSED", "HOST_CREDITED", "REFUND_SENT", "REFUND_CLOSED"]);
+/* A booking's refund history shows at most this many actions; real bookings have a handful. */
+const REFUND_HISTORY_MAX = 50;
 
 /* Review kinds (reviews module): 1 guest -> space, 0 host -> dog, 2 host -> guest. */
 const GUEST_REVIEW = "EXISTS (SELECT 1 FROM dtm_review r WHERE r.booking_id = b.id AND r.review_type = 1)";
@@ -103,9 +107,9 @@ const LIST_COLUMNS = `b.id, b.booking_id, b.space_id, b.space_name, b.booking_da
   (SELECT COUNT(*) FROM dtm_booking_dog bd WHERE bd.booking_id = b.id) AS dogs,
   ${GUEST_REVIEW} AS guest_reviewed, ${HOST_REVIEW} AS host_reviewed`;
 
-const escapeLike = (text) => String(text).replace(/[\\%_]/g, (c) => `\\${c}`);
-const like = (text) => `%${escapeLike(text)}%`;
-const prefix = (text) => `${escapeLike(text)}%`;
+const { anywhere, isNumber, searchWords } = require("../../helpers/search.helper");
+/* The words to find: those the helper prepared (each with the people the identity index matched), else the search's own. */
+const searchTerms = (f) => (Array.isArray(f.words) ? f.words : searchWords(f.search).map((text) => ({ text })));
 
 /**
  * WHERE for the list from already-validated filters (`skipStatus` for the status tab counts).
@@ -188,52 +192,61 @@ const buildWhere = (f, { skipStatus = false } = {}) => {
   if (f.review === "host_given") where.push(HOST_REVIEW);
   if (f.review === "host_missing") where.push(`(b.booking_status = '4' AND NOT ${HOST_REVIEW})`);
 
-  /* Search. A number is a booking (row id, or a code starting with it) - never a
-     scan of names. Words: the space's name, a code ("500185B"), the first names
-     kept on the booking, and the people the identity index matched by email,
-     surname or mobile. */
-  if (f.search) {
+  /* Search (owner, 18 Dec 2026: "96B" found nothing although booking 50096B exists): every word must be found,
+     anywhere, in any order. A number is a booking (its row id, or a code containing it) - never a scan of names.
+     Other words: a code ("96B"), the space's name, the first names kept on the booking, and the people the identity
+     index matched for that word by email, surname or mobile. */
+  const words = searchTerms(f);
+  words.forEach((word, i) => {
     const any = [];
-    /* The codes found up front on the narrow (space_id, booking_id) index (codeIds below);
-       a short prefix matching thousands keeps the plain LIKE instead. */
-    if (Array.isArray(f.code_ids)) {
-      if (f.code_ids.length) {
-        any.push("b.id IN (:codeIds)");
-        replacements.codeIds = f.code_ids;
+    /* The codes found up front on the narrow (space_id, booking_id) index (codeIds below); a word matching
+       thousands of codes keeps the plain LIKE instead. */
+    const codes = Array.isArray(f.word_codes) ? f.word_codes[i] : undefined;
+    if (Array.isArray(codes)) {
+      if (codes.length) {
+        any.push(`b.id IN (:codeIds${i})`);
+        replacements[`codeIds${i}`] = codes;
       }
     } else {
-      any.push("b.booking_id LIKE :codePrefix");
-      replacements.codePrefix = prefix(f.search);
+      any.push(`b.booking_id LIKE :code${i}`);
+      replacements[`code${i}`] = anywhere(word.text);
     }
-    if (/^\d{1,10}$/.test(f.search)) {
-      any.push("b.id = :num");
-      replacements.num = Number(f.search);
+    if (isNumber(word.text)) {
+      any.push(`b.id = :num${i}`);
+      replacements[`num${i}`] = Number(word.text);
     } else {
-      any.push("b.space_name LIKE :like COLLATE utf8mb4_unicode_ci", "b.user_name LIKE :like COLLATE utf8mb4_unicode_ci", "b.space_owner_name LIKE :like COLLATE utf8mb4_unicode_ci");
-      replacements.like = like(f.search);
+      any.push(`b.space_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`, `b.user_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`, `b.space_owner_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`);
+      replacements[`like${i}`] = anywhere(word.text);
     }
-    if (f.people_ids && f.people_ids.length) {
-      any.push("b.user_id IN (:peopleIds)", "b.space_owner_id IN (:peopleIds)");
-      replacements.peopleIds = f.people_ids;
+    if (word.people && word.people.length) {
+      any.push(`b.user_id IN (:people${i})`, `b.space_owner_id IN (:people${i})`);
+      replacements[`people${i}`] = word.people;
     }
-    where.push(`(${any.join(" OR ")})`);
-  }
+    where.push(any.length ? `(${any.join(" OR ")})` : "0 = 1");
+  });
   return { where: where.length ? where.join(" AND ") : "1 = 1", replacements };
 };
 
 const CODE_IDS_MAX = 2000;
-/** Rows whose code starts with the search, read from the narrow index alone (a skip scan: ms, not a table read). */
-const codeIds = async (search) => {
+/**
+ * The bookings whose code contains a word, read from the narrow (space_id, booking_id) index alone - one pass over
+ * that index, not over the table's rows.
+ *
+ * @param {string} word - One search word.
+ * @returns {Promise<number[]|undefined>} The booking ids, or undefined when more than 2,000 match.
+ */
+const codeIds = async (word) => {
   const rows = await select(
-    "SELECT b.id FROM dtm_booking b FORCE INDEX (idx_booking_space_covering) WHERE b.booking_id LIKE :codePrefix LIMIT :cap",
-    { codePrefix: prefix(search), cap: CODE_IDS_MAX + 1 },
+    "SELECT b.id FROM dtm_booking b FORCE INDEX (idx_booking_space_covering) WHERE b.booking_id LIKE :code LIMIT :cap",
+    { code: anywhere(word), cap: CODE_IDS_MAX + 1 },
   );
   return rows.length > CODE_IDS_MAX ? undefined : rows.map((r) => Number(r.id));
 };
-/* Everything a WHERE needs that is read up front: the deleted ids and the code matches. */
+/* Everything a WHERE needs that is read up front: the deleted ids and each word's code matches. */
 const prepare = async (filters) => {
-  const [ids, codes] = await Promise.all([deletedIds(), filters.search ? codeIds(filters.search) : undefined]);
-  return { ...filters, deleted_ids: ids, code_ids: codes };
+  const words = searchTerms(filters);
+  const [ids, codes] = await Promise.all([deletedIds(), Promise.all(words.map((word) => codeIds(word.text)))]);
+  return { ...filters, words, deleted_ids: ids, word_codes: codes };
 };
 
 const queries = {
@@ -363,6 +376,13 @@ const queries = {
     const scoped = await scopeHostRows(rows, { id, code, key, owner });
     return scoped.filter(row => !row.ownership_unconfirmed);
   },
+  /* The admin money actions on one booking for its refund history (bookings.refundhistory.js): newest first, one more
+     than the page so the answer can say there were more. The booking_id key keeps the read on one booking's rows. */
+  refundActions: (id) =>
+    select(
+      "SELECT CAST(id AS CHAR) AS row_id, action, CAST(createdAt AS CHAR) AS created, metadata FROM dtm_booking_logs WHERE booking_id = :id AND actor_role = 'system' AND action IN (:actions) ORDER BY id DESC LIMIT :limit",
+      { id, actions: [...REFUND_ACTIONS], limit: REFUND_HISTORY_MAX + 1 },
+    ),
   /* The friends' bookings that joined this one, or - for a friend's booking - the booking it joined and the other friends. */
   linked: (row) =>
     select(
@@ -388,6 +408,6 @@ const queries = {
   },
 };
 
-module.exports = { queries, SORTS, STATUS_CODES, PAYMENT_CODES, buildWhere, forgetDeleted,
+module.exports = { queries, SORTS, STATUS_CODES, PAYMENT_CODES, REFUND_ACTIONS, REFUND_HISTORY_MAX, buildWhere, forgetDeleted,
   /* CHANGE-2826 - the booking calendar reads with the list's own columns and deleted-id rule. */
   select, LIST_COLUMNS, CLOCK_COLUMNS, CLOCK_JOINS, prepare };

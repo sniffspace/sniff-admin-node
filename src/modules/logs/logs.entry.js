@@ -164,9 +164,12 @@ function layOut(stored, declared = []) {
     const duration = numeric(meta.duration_ms);
     const took = duration === null ? "" : duration.toLocaleString("en-AU") + " ms";
     const statusText = code ? `${code} ${STATUS_WORDS[code] || ""}`.trim() : "";
+    // Only the screened response can supply the message. A status or request field cannot explain the outcome.
+    const message = typeof back.message === "string" ? back.message.trim() : "";
     call = {
       method: typeof sent.method === "string" ? sent.method.toUpperCase() : "", path: typeof sent.path === "string" ? sent.path : "", status: statusText,
       outcome: succeeded ? "Succeeded" : failed ? "Failed" : "Not recorded", tone: succeeded ? "success" : failed ? "danger" : "neutral", took,
+      ...(message && !message.includes(HIDDEN) ? { message } : {}),
     };
     if (isObject(after.request)) sections.push({
       key: "request", title: "What was sent", description: "The request the app or the site made, as it was recorded.",
