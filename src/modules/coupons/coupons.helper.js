@@ -1,4 +1,4 @@
-const { finishSearchPage, wordsWithPeople, wordGroups, searchWords } = require('../../helpers/search.helper');
+const { customerMatches, numberMatches, finishSearchPage, wordsWithPeople, wordGroups, searchWords } = require('../../helpers/search.helper');
 const { customerRollIds, customerSql, notDeletedSql } = require('../../helpers/customer-rule.helper');
 const { sequelize } = require('../../bootstrap/database');
 const { withNamedLock } = require('../../helpers/lock.helper');
@@ -47,16 +47,11 @@ async function options(kind, q, revealed = false) {
     if (search) {
       /* Owner, 18 Dec 2026: every word must be found, each in the first name, inside the customer number (a word of
          digits, as before) or, through the sign-in index, in the real surname, email or mobile. */
-      let partial = false;
-      const { words, unavailable } = await wordsWithPeople(search, async (text) => {
-        const found = await identity.search(text, { names: true }).catch(() => ({ ok: false }));
-        if (found.partial) partial = true;
-        return found;
-      });
-      const found = wordGroups(words, (w) => [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
-        ...(/^\d+$/.test(w.text) ? [`CAST(u.id AS CHAR) LIKE ${w.like}`] : []), ...(w.people ? [`u.id IN (${w.people})`] : [])]);
+      const { words, unavailable } = await wordsWithPeople(search, text =>
+        identity.search(text, { names: true }).catch(() => ({ ok: false })), 3);
+      const found = wordGroups(words, customerMatches);
       if (found.sql) { where.push(found.sql); Object.assign(replacements, found.replacements); }
-      if (unavailable || partial) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
+      if (unavailable) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
     }
     const condition = where.length ? where.join(' AND ') : '1=1';
     const pageRows = await select(`SELECT u.id, u.firstname, u.lastname, u.email FROM dtm_user u WHERE ${condition} ORDER BY u.firstname, u.id LIMIT :limit OFFSET :offset`, { ...replacements, limit: perPage + 1 });
@@ -80,7 +75,7 @@ async function options(kind, q, revealed = false) {
     /* Every word must be found in any of the eight space fields; a number is also the space's id or number. */
     const found = wordGroups(searchWords(search).map((text) => ({ text })), (w) => [
       ...SPACE_FIELDS.map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
-      ...(w.num ? [`s.id = ${w.num} OR s.space_id = ${w.num}`] : [])]);
+      ...numberMatches(["s.id", "s.space_id"], w.num, w.like)]);
     if (found.sql) { where.push(found.sql); Object.assign(replacements, found.replacements); }
   }
   const condition = where.length ? where.join(' AND ') : '1=1';

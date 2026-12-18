@@ -164,13 +164,14 @@ test('BUG-2829: search finds any part of the name, BREED or owner first name; se
     assert.match(r.sql, /OR d\.userid IN \(:ownerWordIds1\)/);
     assert.deepEqual(r.params.ownerWordIds1, [42]);
 
-    /* a number stays an exact id / booking match - no text scan (the booking lookup is stubbed: no database here) */
+    // Numeric searches still avoid a name scan.
     const { queries } = require('../src/modules/dogs/dogs.queries');
     const savedBooking = queries.bookingDogIds;
     queries.bookingDogIds = async () => [];
     let n;
     try { n = buildWhere((await searchFiltersFor({ search: '2009' }, false)).filters); } finally { queries.bookingDogIds = savedBooking; }
-    assert.doesNotMatch(n.sql, /LIKE/);
+    assert.doesNotMatch(n.sql, /d\.name LIKE/);
+    assert.equal(n.params.idPart, '%2009%');
     assert.equal(n.params.searchId, 2009);
   } finally { identity.search = saved; }
 });

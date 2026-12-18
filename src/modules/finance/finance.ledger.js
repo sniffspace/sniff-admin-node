@@ -10,7 +10,7 @@ const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { ok, fail, hint, cents, dollars, isoOf, siteWallIso } = require("./finance.helper");
-const { cleanSearch, wordsWithPeople, wordGroups } = require("../../helpers/search.helper");
+const { numberMatches, cleanSearch, wordsWithPeople, wordGroups } = require("../../helpers/search.helper");
 
 const SORTS = Object.freeze({ id: "t.id", created_at: "t.created_date", booking_date: "t.booking_date", amount_cents: "t.amount" });
 const KINDS = Object.freeze({ booking: "t.booking_id <> '0'", payout: "t.booking_id = '0'", liability: "t.liablities_amount <> 0" });
@@ -47,12 +47,12 @@ const whereOf = async (q) => {
     replacements.bookingTo = dayStartUtc(addDays(q.booking_to, 1));
   }
   /* Owner, 18 Dec 2026: every word must be found (AND), each in any field (OR); a booking code is matched anywhere
-     ("96B" finds 50096B), a number word is also the host or row id exactly. */
+     ("96B" finds 50096B), digits also match part of a host or row ID. */
   const { words, unavailable } = await wordsWithPeople(cleanSearch(q.search), (text) => identity.search(text, { names: true }));
   const found = wordGroups(words, (w) => [
     "t.booking_id LIKE " + w.like,
     `t.description LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
-    ...(w.num ? [`t.userid = ${w.num}`, `t.id = ${w.num}`] : [`t.userid IN (SELECT u.id FROM dtm_user u WHERE u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`]),
+    ...(w.num ? numberMatches(["t.userid", "t.id"], w.num, w.like) : [`t.userid IN (SELECT u.id FROM dtm_user u WHERE u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`]),
     ...(w.people ? [`t.userid IN (${w.people})`] : []),
   ]);
   if (found.sql) {

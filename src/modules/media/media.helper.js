@@ -9,7 +9,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { searchWords, wordGroups } = require("../../helpers/search.helper");
+const { numberMatches, searchWords, wordGroups } = require("../../helpers/search.helper");
 const sharp = require("sharp");
 const { sequelize } = require("../../bootstrap/database");
 const { siteNow } = require("../../helpers/clock.helper");
@@ -78,7 +78,7 @@ async function list(q, paging) {
   const replacements = {};
   const search = text(q.search);
   /* Owner, 18 Dec 2026: every word must be found, each anywhere in the name; a number is also the id. */
-  const found = wordGroups(searchWords(search).map((word) => ({ text: word })), (w) => [`name LIKE ${w.like}`, ...(w.num ? [`id = ${w.num}`] : [])]);
+  const found = wordGroups(searchWords(search).map((word) => ({ text: word })), (w) => [`name LIKE ${w.like}`, ...numberMatches(["id"], w.num, w.like)]);
   if (found.sql) {
     where.push(found.sql);
     Object.assign(replacements, found.replacements);

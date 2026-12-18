@@ -7,7 +7,7 @@ const c = require("./access.controller");
 
 const roles = express.Router();
 roles.use(requireAdmin);
-roles.get("/", requirePermission("admins.view"), c.listRoles);
+roles.get("/", requirePermission("admins.view"), validate(v.listRoles, "query"), c.listRoles);
 roles.get("/:id", requirePermission("admins.view"), validate(v.idParam, "params"), c.getRole);
 roles.post("/", requirePermission("roles.edit"), validate(v.createRole), c.createRole);
 roles.put("/:id", requirePermission("roles.edit"), validate(v.idParam, "params"), validate(v.updateRole), c.updateRole);

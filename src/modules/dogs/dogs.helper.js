@@ -2,7 +2,7 @@ const { identity } = require('../../services/identity.service');
 const { showsReal, isPending, listIdentity, listIdentityNotice } = require('../../helpers/list-identity.helper');
 const { siteNow } = require('../../helpers/clock.helper');
 const { queries } = require('./dogs.queries');
-const { finishSearchPage } = require('../../helpers/search.helper');
+const { finishSearchPage, searchWords } = require('../../helpers/search.helper');
 const { OPTIONS } = require('./dogs.options');
 
 const ok = (message, type, data) => ({ status: '1', code: 200, message, type, data });
@@ -75,27 +75,23 @@ const filtersFor = (q) => ({ ...q, search: q.search?.trim(), today: siteNow().sl
 const searchFiltersFor = async (q, revealed) => {
   const filters = filtersFor(q);
   let notice = null;
-  if (filters.search && /^[-a-z0-9]{1,10}$/i.test(filters.search) && /\d/.test(filters.search)) {
-    filters.booking_dog_ids = await queries.bookingDogIds(filters.search);
-  }
-  /* BUG-2829 - the words of a two-word search, for the "every word somewhere" match. */
-  const typedWords = filters.search && !/^[\d\s()+-]+$/.test(filters.search) ? filters.search.split(/\s+/).filter((word) => word.length >= 2).slice(0, 5) : [];
-  if (typedWords.length >= 2) filters.search_words = typedWords;
-  /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
-     surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). */
-  if (filters.search?.length >= 2) {
-    const found = await identity.search(filters.search, { names: true });
-    if (found.ok) {
-      filters.owner_identity_ids = found.ids;
-      const words = filters.search.split(/\s+/).filter((word) => word.length >= 2);
-      if (words.length >= 2 && !/^[\d\s()+-]+$/.test(filters.search)) {
-        filters.owner_words = [];
-        for (const word of words.slice(0, 5)) {
-          const part = await identity.search(word, { names: true });
-          filters.owner_words.push({ word, ids: part.ok ? part.ids : [] });
-        }
-      }
-    } else notice = 'Search by the owner’s surname, email or mobile is unavailable right now. Dog details, booking number, owner first name and owner ID can still be searched.';
+  const words = /^[\d\s()+-]+$/.test(filters.search || '') && /[\s()+-]/.test(filters.search)
+    ? [filters.search] : searchWords(filters.search);
+  filters.search = words.join(' ');
+  const parts = await Promise.all(words.map(async word => {
+    const [owner, linked] = await Promise.all([
+      word.length >= 2 ? identity.search(word, { names: true }) : { ok: true, ids: [] },
+      /^[-a-z0-9]{1,10}$/i.test(word) && /\d/.test(word) ? queries.bookingDogIds(word) : [],
+    ]);
+    if (!owner.ok || owner.partial) notice = 'Search by the owner’s surname, email or mobile is unavailable right now. Dog details, booking number, owner first name and owner ID can still be searched.';
+    return { word, ids: owner.ok ? owner.ids : [], linked };
+  }));
+  if (parts.length > 1) {
+    filters.search_words = words;
+    filters.owner_words = parts;
+  } else if (parts.length) {
+    filters.booking_dog_ids = parts[0].linked;
+    filters.owner_identity_ids = parts[0].ids;
   }
   return { filters, notice };
 };

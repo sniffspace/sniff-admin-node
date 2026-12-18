@@ -92,6 +92,34 @@ router.put("/page/:key/seo", publish, validate(v.pageKey, "params"), validate(pa
  *       403: { description: Builder view permission required }
  */
 router.post("/page/:key/publish-check", view, noStore, validate(v.pageKey, "params"), validate(v.publishCheck), controller.checkBeforePublish);
+/**
+ * @openapi
+ * /api/builder/page/{key}/unpublish:
+ *   post:
+ *     summary: Switch a custom page to draft using builder.publish access
+ *     responses:
+ *       200: { description: Existing draft retained or published revision copied into a new draft }
+ *       400: { description: Invalid page or version }
+ *       401: { description: Sign in required }
+ *       403: { description: Publication rights required or protected page }
+ *       404: { description: Page not found }
+ *       409: { description: Stale revision, page in the bin or schedule pending }
+ */
+router.post("/page/:key/unpublish", publish, validate(v.pageKey, "params"), validate(v.unpublishPage), controller.unpublishPage);
+/**
+ * @openapi
+ * /api/builder/page/{key}/delete-permanently:
+ *   post:
+ *     summary: Permanently delete a confirmed custom page and its revisions from Trash
+ *     responses:
+ *       200: { description: Page removed and shared media retained }
+ *       400: { description: Invalid confirmation or version }
+ *       401: { description: Sign in required }
+ *       403: { description: Publication rights required or protected page }
+ *       404: { description: Page not found }
+ *       409: { description: Active, changed, scheduled or linked page }
+ */
+router.post("/page/:key/delete-permanently", publish, validate(v.pageKey, "params"), validate(v.deletePermanently), controller.deletePermanently);
 router.put("/page/:key/location",publish,validate(v.pageKey,"params"),validate(v.pageLocation),controller.setPageBin);
 /**
  * @openapi

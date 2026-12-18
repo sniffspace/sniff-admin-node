@@ -193,7 +193,7 @@ const buildWhere = (f, { skipStatus = false } = {}) => {
   if (f.review === "host_missing") where.push(`(b.booking_status = '4' AND NOT ${HOST_REVIEW})`);
 
   /* Search (owner, 18 Dec 2026: "96B" found nothing although booking 50096B exists): every word must be found,
-     anywhere, in any order. A number is a booking (its row id, or a code containing it) - never a scan of names.
+     anywhere, in any order. A number is a booking (any part of its row id or code) - never a scan of names.
      Other words: a code ("96B"), the space's name, the first names kept on the booking, and the people the identity
      index matched for that word by email, surname or mobile. */
   const words = searchTerms(f);
@@ -213,6 +213,7 @@ const buildWhere = (f, { skipStatus = false } = {}) => {
     }
     if (isNumber(word.text)) {
       any.push(`b.id = :num${i}`);
+      if (!Array.isArray(codes)) any.push(`CAST(b.id AS CHAR) LIKE :code${i}`);
       replacements[`num${i}`] = Number(word.text);
     } else {
       any.push(`b.space_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`, `b.user_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`, `b.space_owner_name LIKE :like${i} COLLATE utf8mb4_unicode_ci`);
@@ -229,7 +230,7 @@ const buildWhere = (f, { skipStatus = false } = {}) => {
 
 const CODE_IDS_MAX = 2000;
 /**
- * The bookings whose code contains a word, read from the narrow (space_id, booking_id) index alone - one pass over
+ * The bookings whose code or row ID contains a word, read from the narrow (space_id, booking_id) index alone - one pass over
  * that index, not over the table's rows.
  *
  * @param {string} word - One search word.
@@ -237,7 +238,7 @@ const CODE_IDS_MAX = 2000;
  */
 const codeIds = async (word) => {
   const rows = await select(
-    "SELECT b.id FROM dtm_booking b FORCE INDEX (idx_booking_space_covering) WHERE b.booking_id LIKE :code LIMIT :cap",
+    `SELECT b.id FROM dtm_booking b FORCE INDEX (idx_booking_space_covering) WHERE b.booking_id LIKE :code${isNumber(word) ? " OR CAST(b.id AS CHAR) LIKE :code" : ""} LIMIT :cap`,
     { code: anywhere(word), cap: CODE_IDS_MAX + 1 },
   );
   return rows.length > CODE_IDS_MAX ? undefined : rows.map((r) => Number(r.id));

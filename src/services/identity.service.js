@@ -365,16 +365,20 @@ const identity = {
     /* Every list request with a search asks this before any SQL runs, and the SAME term is
        asked again on each page, sort and filter change of that search. The answer is cached
        briefly and one term is only in flight once, so paging a search costs no extra calls. */
-    const key = byName ? (bounded ? "bounded-name:" : "name:") + term.toLowerCase() : "exact:" + term;
+    // The exact contact lookup cannot find digits embedded in an email address.
+    const numericFragment = names && /^\d{3,10}$/.test(term);
+    const key = numericFragment ? "digits:" + term : byName ? (bounded ? "bounded-name:" : "name:") + term.toLowerCase() : "exact:" + term;
     return cachedSearch(key, async () => {
       if (byName) return searchNames(term, bounded);
-      const answers = await Promise.all(searchVariants(term).map((variant) => laravel.searchUsers(variant)));
+      const [answers, fragment] = await Promise.all([
+        Promise.all(searchVariants(term).map(variant => laravel.searchUsers(variant))),
+        numericFragment ? cachedSearch("fragment:" + term, () => laravel.searchUserFragments(term)) : null,
+      ]);
       const failed = answers.find((r) => !r.ok);
-      if (failed) return { ok: false, reason: failed.reason };
-      const found = new Set();
-      for (const r of answers) for (const id of r.ids) found.add(id);
-      const ids = [...found];
-      return { ok: true, ids, more: false };
+      if (failed && !fragment?.ok) return { ok: false, reason: failed.reason };
+      const found = new Set(fragment?.ok ? fragment.ids : []);
+      for (const r of answers) if (r.ok) for (const id of r.ids) found.add(id);
+      return { ok: true, ids: [...found], more: false, ...(failed || (fragment && !fragment.ok) ? { partial: true } : {}) };
     });
   },
 

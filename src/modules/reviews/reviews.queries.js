@@ -6,7 +6,7 @@
 // is plain SQL on indexed columns where one exists; the review table is small
 // (7.7k rows live) so a text search scans it with a time limit.
 const { sequelize } = require("../../bootstrap/database");
-const { anywhere, isNumber, searchWords } = require("../../helpers/search.helper");
+const { numberMatches, anywhere, isNumber, searchWords } = require("../../helpers/search.helper");
 
 const KINDS = Object.freeze({ space: 1, guest: 2, dog: 0 });
 const KIND_OF_TYPE = Object.freeze({ 1: "space", 2: "guest", 0: "dog" });
@@ -86,7 +86,7 @@ const buildWhere = (f) => {
         `EXISTS (SELECT 1 FROM dtm_spaces sx WHERE sx.id = ${SPACE_OF} AND sx.name LIKE :like${i} COLLATE utf8mb4_unicode_ci)`,
       ];
       if (isNumber(word.text)) {
-        parts.push(`r.id = :num${i}`);
+        parts.push(...numberMatches(["r.id"], `:num${i}`, `:like${i}`));
         params[`num${i}`] = Number(word.text);
       }
       if (word.people && word.people.length) {

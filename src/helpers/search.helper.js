@@ -96,22 +96,24 @@ function isNumber(word) {
 
 /**
  * Splits a cleaned search into its words and finds, word by word, the people whose real surname, email or mobile
- * matches (owner, 18 Dec 2026: every word must be found, in any field). A number shorter than six digits is only a
- * code or an id, and a one-letter word names nobody, so neither asks the identity index.
+ * matches (owner, 18 Dec 2026: every word must be found, in any field). Short booking codes stay local. Customer
+ * pickers can also find numeric email fragments using a lower threshold.
  *
  * @param {string} search - The cleaned search text.
  * @param {(text: string) => Promise<{ok: boolean, ids?: number[]}>} findPeople - The identity index lookup.
+ * @param {number} [minimumDigits=6] - Shorter numbers search only local fields.
  * @returns {Promise<{words: Array<{text: string, people?: number[]}>, unavailable: boolean}>} The words, and whether
  *   the index could not answer for a word that is not a number.
  */
-async function wordsWithPeople(search, findPeople) {
+async function wordsWithPeople(search, findPeople, minimumDigits = 6) {
   let unavailable = false;
   const words = await Promise.all(searchWords(search).map(async (text) => {
     const number = isNumber(text);
-    if (number ? text.length < 6 : text.length < 2) return { text };
+    if (number ? text.length < minimumDigits : text.length < 2) return { text };
     const found = await findPeople(text);
+    if (found.partial) unavailable = true;
     if (found.ok) return { text, people: found.ids };
-    if (!number) unavailable = true;
+    if (!number || minimumDigits === 3) unavailable = true;
     return { text };
   }));
   return { words, unavailable };
@@ -141,4 +143,55 @@ function wordGroups(words, partsFor) {
   return { sql: groups.length ? `(${groups.join(" AND ")})` : "", replacements };
 }
 
-module.exports = { containsPattern, spacePhraseSql, finishSearchPage, MAX_WORDS, cleanSearch, searchWords, escapeLike, anywhere, isNumber, wordsWithPeople, wordGroups };
+/**
+ * Matches a numeric search word against the digits of each permitted identifier.
+ * Keep equality for zero-padded input. Selected filter IDs bypass this helper.
+ *
+ * @param {string[]} columns - Trusted column names supplied by the query.
+ * @param {string|null} number - Bound placeholder for the exact numeric value.
+ * @param {string} pattern - Bound placeholder for the literal digit fragment.
+ * @returns {string[]} Alternatives for this word only.
+ */
+function numberMatches(columns, number, pattern) {
+  if (!number) return [];
+  return [
+    ...columns.map(column => `${column} = ${number}`),
+    ...columns.map(column => `CAST(${column} AS CHAR) LIKE ${pattern}`),
+  ];
+}
+
+/**
+ * Keeps names, account numbers and visible mobile digits in sync for the Users list and its pickers.
+ * The identity service supplies IDs only. The access gate still controls every displayed value.
+ *
+ * @param {{text:string, like:string, num:string|null, people:string|null}} word - One bound word.
+ * @returns {string[]} Alternative matches for the existing user alias.
+ */
+function customerMatches(word) {
+  const { text, like, num, people } = word;
+  return [
+    `u.firstname LIKE ${like} COLLATE utf8mb4_unicode_ci`,
+    ...numberMatches(["u.id"], num, like),
+    ...(/^\d{1,20}$/.test(text) ? [`CAST(u.accountid AS CHAR) LIKE ${like}`] : []),
+    ...(/^\d{3,15}$/.test(text) ? [`u.mobile LIKE ${like}`] : []),
+    ...(people ? [`u.id IN (${people})`] : []),
+  ];
+}
+
+/**
+ * Applies the list word rule to small catalogues already loaded by the server.
+ *
+ * @param {string} input - Validated search value.
+ * @returns {Function} Predicate accepting the permitted fields of a single row.
+ */
+function catalogueSearch(input) {
+  const normalise = value => String(value ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const words = searchWords(input).map(normalise);
+  return (...fields) => {
+    if (!words.length) return true;
+    const values = fields.map(normalise);
+    return words.every(word => values.some(value => value.includes(word)));
+  };
+}
+
+module.exports = { catalogueSearch, customerMatches, numberMatches, containsPattern, spacePhraseSql, finishSearchPage, MAX_WORDS, cleanSearch, searchWords, escapeLike, anywhere, isNumber, wordsWithPeople, wordGroups };

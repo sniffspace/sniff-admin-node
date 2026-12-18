@@ -26,4 +26,13 @@ const restore = async (req, res) => answer(res, await helper.restore(req.validPa
 // POST /:key/picture
 const picture = async (req, res) => answer(res, await helper.picture(req.validParams.key, req.validBody.path, req.file, actor(req)));
 
-module.exports = { list, one, saveDraft, publish, discard, restore, picture };
+/**
+ * Serves one old publication to an authorised Pages viewer.
+ *
+ * @param {object} req - Page and version from the validated address.
+ * @param {object} res - Express response.
+ * @returns {Promise<object>} Standard admin response.
+ */
+const previewRevision = async (req, res) => answer(res, await helper.previewRevision(req.validParams.key, req.validParams.version));
+
+module.exports = { previewRevision, list, one, saveDraft, publish, discard, restore, picture };

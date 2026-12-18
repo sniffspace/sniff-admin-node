@@ -1,3 +1,4 @@
+const { anywhere } = require("../../helpers/search.helper");
 const { sequelize } = require("../../bootstrap/database");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { select, boundedInt } = require("../logs/logs.queries");
@@ -85,9 +86,14 @@ function source(query, params) {
   let lookup = "";
   if (query.search) {
     params.reference = query.search.replace(/^#\s*/, "").toUpperCase();
-    // The reference uses its existing case-insensitive collation. UNION keeps the two exact index
-    // probes separate and discards a repeated row ID without merging siblings sharing a public code.
-    if (/^\d+$/.test(params.reference) && Number(params.reference) <= 2147483647) {
+    // A hash selects an exact reference. Plain fragments use one predicate so a visit matching
+    // its own ID and its public code contributes to the report only once.
+    if (!query.search.startsWith("#")) {
+      params.referencePart = anywhere(params.reference);
+      where.push(/^\d+$/.test(params.reference)
+        ? "(b.booking_id LIKE :referencePart OR CAST(b.id AS CHAR) LIKE :referencePart)"
+        : "b.booking_id LIKE :referencePart");
+    } else if (/^\d+$/.test(params.reference) && Number(params.reference) <= 2147483647) {
       params.rowId = Number(params.reference);
       lookup = `JOIN (SELECT id FROM dtm_booking WHERE booking_id = :reference
                 UNION SELECT id FROM dtm_booking WHERE id = :rowId) hits ON hits.id = b.id`;

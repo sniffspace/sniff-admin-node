@@ -1,3 +1,4 @@
+const { numberMatches, anywhere, isNumber } = require('../../helpers/search.helper');
 const { sequelize } = require('../../bootstrap/database');
 
 /* A dog's status, worked out ONCE, here in SQL, in the order the admin has always used: a draft, a dog
@@ -77,7 +78,8 @@ const buildWhere = (f = {}) => {
     const numeric = /^\d{1,10}$/.test(f.search);
     const any = [];
     if (numeric) {
-      any.push('d.id = :searchId', 'd.dogid = :searchId', 'd.userid = :searchId');
+      any.push(...numberMatches(['d.id', 'd.dogid', 'd.userid'], ':searchId', ':idPart'));
+      params.idPart = anywhere(f.search);
       params.searchId = Number(f.search);
     } else {
       // BUG-2829 - any part of the name, the BREED (not searched before) or the owner's first name.
@@ -92,17 +94,26 @@ const buildWhere = (f = {}) => {
       any.push('d.id IN (:bookingDogIds)');
       params.bookingDogIds = f.booking_dog_ids;
     }
-    /* BUG-2829 - several words: EVERY word must be found somewhere - the dog's name or breed, the
-       owner's first name, or (after the access code, `owner_words` carries ids) the owner's real
-       surname, email or mobile. While masked `search_words` carries the words alone. */
+    // Match each word on the same dog, including linked bookings and masked owners.
     const wordList = f.owner_words?.length >= 2 ? f.owner_words : f.search_words?.length >= 2 ? f.search_words.map((word) => ({ word, ids: [] })) : null;
     if (wordList) {
-      const words = wordList.map(({ word, ids }, i) => {
+      const words = wordList.map(({ word, ids, linked }, i) => {
         params[`ownerWord${i}`] = `%${escapeLike(word)}%`;
         const anywhere = `(d.name LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci OR d.breed LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci OR EXISTS (SELECT 1 FROM dtm_user owner_word${i} WHERE owner_word${i}.id = d.userid AND owner_word${i}.firstname LIKE :ownerWord${i} COLLATE utf8mb4_unicode_ci))`;
-        if (!ids.length) return anywhere;
-        params[`ownerWordIds${i}`] = ids;
-        return `(${anywhere} OR d.userid IN (:ownerWordIds${i}))`;
+        const alternatives = [];
+        if (isNumber(word)) {
+          params[`wordNumber${i}`] = Number(word);
+          alternatives.push(...numberMatches(['d.id', 'd.dogid', 'd.userid'], `:wordNumber${i}`, `:ownerWord${i}`));
+        }
+        if (linked?.length) {
+          params[`linkedDogs${i}`] = linked;
+          alternatives.push(`d.id IN (:linkedDogs${i})`);
+        }
+        if (ids.length) {
+          params[`ownerWordIds${i}`] = ids;
+          alternatives.push(`d.userid IN (:ownerWordIds${i})`);
+        }
+        return alternatives.length ? `(${anywhere} OR ${alternatives.join(' OR ')})` : anywhere;
       });
       any.push(`(${words.join(' AND ')})`);
     }
@@ -125,12 +136,11 @@ const hint = '/*+ MAX_EXECUTION_TIME(8000) */';
 const select = async (sql, replacements) => (await sequelize.query(sql, { replacements }))[0];
 const queries = {
   async bookingDogIds(search) {
-    const numeric = /^\d{1,10}$/.test(search);
-    const rows = await select(`SELECT ${hint} b.id FROM dtm_booking b WHERE b.booking_id = :bookingCode${numeric ? ' OR b.id = :bookingRowId' : ''} LIMIT 20`,
-      { bookingCode: search, ...(numeric ? { bookingRowId: Number(search) } : {}) });
-    if (!rows.length) return [];
-    const linked = await select(`SELECT ${hint} DISTINCT bd.dog_id FROM dtm_booking_dog bd WHERE bd.booking_id IN (:bookingRowIds) AND bd.dog_id IS NOT NULL`,
-      { bookingRowIds: rows.map((row) => Number(row.id)) });
+    const numeric = isNumber(search);
+    const linked = await select(`SELECT ${hint} DISTINCT bd.dog_id FROM dtm_booking_dog bd
+      JOIN dtm_booking b ON b.id = bd.booking_id WHERE bd.dog_id IS NOT NULL
+      AND (b.booking_id LIKE :bookingCode${numeric ? ' OR CAST(b.id AS CHAR) LIKE :bookingCode OR b.id = :bookingRowId' : ''})`,
+      { bookingCode: anywhere(search), ...(numeric ? { bookingRowId: Number(search) } : {}) });
     return linked.map((row) => Number(row.dog_id)).filter((id) => Number.isSafeInteger(id) && id > 0);
   },
   async list(f, paging) {

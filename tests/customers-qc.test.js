@@ -217,7 +217,7 @@ test("search with the store set up: any PART of the email / surname / mobile; se
     { word: "Sarah", ids: [] },
     { word: "OBrien", ids: [] },
   ], "each word asked of the index exactly as typed (the index ignores case itself)");
-  assert.deepEqual(calls.filter((c) => c.name === "storeSearch").map((c) => c.text), ["Sarah  OBrien", "Sarah", "OBrien"]);
+  assert.deepEqual(calls.filter((c) => c.name === "storeSearch").map((c) => c.text), ["Sarah", "OBrien"]);
   calls = [];
   await admin.get("/api/customers?search=" + encodeURIComponent("0412 345"));
   assert.equal(calls.find((c) => c.name === "list").filters.search_words, undefined, "a number with spaces is one search, not words");
@@ -240,9 +240,9 @@ test("search: every match is used (never cut); store not answering -> name and I
 
 test("buildWhere: several words become one AND of (first name LIKE or ids), wildcards escaped, no ids -> first name only", () => {
   const w = buildWhere({ roll_ids: [6], search: "sarah ob_rien", search_ids: [], search_words: [{ word: "sarah", ids: [501] }, { word: "ob_rien", ids: [] }] });
-  assert.match(w.where, /\(\(u\.firstname LIKE :wordLike0 COLLATE utf8mb4_unicode_ci OR u\.id IN \(:wordIds0\)\) AND u\.firstname LIKE :wordLike1 COLLATE utf8mb4_unicode_ci\)/);
-  assert.equal(w.replacements.wordLike1, "%ob\\_rien%");
-  assert.deepEqual(w.replacements.wordIds0, [501]);
+  assert.match(w.where, /\(\(u\.firstname LIKE :like0 COLLATE utf8mb4_unicode_ci OR u\.id IN \(:people0\)\) AND \(u\.firstname LIKE :like1 COLLATE utf8mb4_unicode_ci\)\)/);
+  assert.equal(w.replacements.like1, "%ob\\_rien%");
+  assert.deepEqual(w.replacements.people0, [501]);
 });
 
 test("every filter reaches the query in its exact form; dates become whole days", async () => {
@@ -325,11 +325,11 @@ test("buildWhere: customers only, LIKE wildcards in the search are escaped, valu
   assert.match(buildWhere({ roll_ids: [6], status: "active" }).where, /\(u\.is_deleted <> '1' OR u\.is_deleted IS NULL\)/, "an empty is_deleted (5 real rows) is a live account");
   assert.match(buildWhere({ status: "deleted" }).where, /u\.is_deleted = '1'/);
   const s = buildWhere({ search: "50%_off\\" });
-  assert.equal(s.replacements.like, "%50\\%\\_off\\\\%");
+  assert.equal(s.replacements.like0, "%50\\%\\_off\\\\%");
   const id = buildWhere({ search: "17475", search_ids: [9] });
-  assert.match(id.where, /u\.id = :searchId/);
-  assert.match(id.where, /u\.id IN \(:searchIds\)/);
-  assert.equal(id.replacements.searchId, 17475);
+  assert.match(id.where, /u\.id = :num0/);
+  assert.match(id.where, /u\.id IN \(:people0\)/);
+  assert.equal(id.replacements.num0, 17475);
   assert.doesNotMatch(JSON.stringify(buildWhere({ state_spellings: ["wa"], account_type: ["dog"] }).where), /'wa'|'dog'/, "values never pasted into SQL");
 });
 

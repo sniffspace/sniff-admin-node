@@ -129,6 +129,13 @@ function runSql(text, r) {
       draft_id: draft && draft.id, draft_version: draft && draft.version_no, draft_revision: draft && draft.lock_version, draft_edits: draft && draft.content, draft_note: draft && draft.note, draft_by: draft && draft.updated_by, draft_updated_date: draft && draft.updated_date, ...namesOf(draft && draft.updated_by, "draft_by"),
     }], []];
   }
+  if (text.startsWith("SELECT v.content AS edits, v.content_hash AS hash FROM dtm_page m")) {
+    assert.match(text, /m.main_entry=:entry AND m.content_type='edits' AND m.deleted_date IS NULL/);
+    assert.match(text, /v.parent_id=m.id AND v.kind='revision' AND v.state='published' AND v.version_no=:version/);
+    const main = pageRows.find(item => mainEntryOf(item) === r.entry);
+    return [pageRows.filter(v => main && v.parent_id === main.id && v.kind === "revision" && v.state === "published" && v.version_no === r.version)
+      .map(v => ({ edits: v.content, hash: v.content_hash })), []];
+  }
   if(text.startsWith("WITH registered AS")){
     const seen=runSql("SELECT m.entry_key AS screen_key,",{entries:PAGES.map(p=>"page:"+p.key)})[0];
     const rows=PAGES.map((page,position)=>({...seen.find(x=>x.screen_key===page.key),screen_key:page.key,page_name:page.name,page_path:page.path,page_group:page.group,editor:"native",position}));
@@ -140,7 +147,7 @@ function runSql(text, r) {
     const match=text.match(/ORDER BY (\w+) IS NULL, \1 (ASC|DESC)/i);const col=match?.[1]||"position";
     const pick=row=>col==="status_rank"?(row.draft_id?0:row.main_state==="published"?1:2):row[col];
     filtered.sort((a,b)=>{const x=pick(a),y=pick(b);if(x==null||y==null)return x==null?(y==null?0:1):-1;const order=typeof x==="number"?x-y:String(x).localeCompare(String(y));return (match?.[2]==="DESC"?-order:order)||a.position-b.position;});
-    return [filtered.slice(r.offset,r.offset+r.limit),[]];
+    return [filtered.slice(r.offset,r.offset+r.limit).map(row=>({...row,directory_total:filtered.length})),[]];
   }
   if (text.startsWith("SELECT m.entry_key AS screen_key,")) {
     return [r.entries.map(mainOf).filter(Boolean).map((main) => {
@@ -392,7 +399,7 @@ test("the list sorts, filters and searches on the server: every column, empty va
   assert.equal((await admin.get("/api/pages?status=deleted")).status, 400);
   const reads = written("WITH registered AS");
   assert.equal(reads.filter(read => read.sql.includes("SELECT * FROM page_directory")).length, 13);
-  assert.equal(reads.filter(read => read.sql.includes("SELECT COUNT(*) AS total FROM page_directory")).length, 13);
+  assert.equal(reads.filter(read => read.sql.includes("SELECT COUNT(*) AS total FROM page_directory")).length, 0);
   assert.equal(sqls.filter(s => /\bdtm_user\b/.test(s.sql) && !s.sql.startsWith("WITH registered AS")).length, 0);
 });
 
@@ -1102,4 +1109,22 @@ test("P1.5: a database fault that is not the missing builder columns fails loudl
     assert.equal((await admin.get("/api/pages/about")).status, 500, error.message);
     assert.equal((await saveDraft(admin, [{ path: TITLE, value: "x" }])).status, 500, error.message);
   }
+});
+
+test("a Pages viewer can preview a published revision without touching its draft", async () => {
+  const route = "/api/pages/about/versions/";
+  assert.equal((await request(app).get(route + "1")).status, 401);
+  assert.equal((await (await as(5)).get(route + "1")).status, 403);
+  const admin = await as(1);
+  const edits = [{ path: "page/title", value: "Quiet gardens" }];
+  seed({ version: 1, state: "published", edits });
+  seed({ version: 2, state: "published" });
+  seed({ version: 3, state: "draft", edits: [{ path: "page/title", value: "Private" }] });
+  const before = JSON.stringify(pageRows);
+  const answer = await admin.get(route + "1");
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.body.data.content, edits);
+  for (const number of ["0", "-1", "1000000000", "1a"]) assert.equal((await admin.get(route + number)).status, 400);
+  for (const address of [route + "3", route + "999999999", "/api/pages/home/versions/1"]) assert.equal((await admin.get(address)).status, 404);
+  assert.equal(JSON.stringify(pageRows), before);
 });

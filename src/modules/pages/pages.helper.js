@@ -31,6 +31,7 @@ const fsSync = require("node:fs");
 const path = require("node:path");
 const sharp = require("sharp");
 const { sequelize } = require("../../bootstrap/database");
+const { removablePage } = require("../builder/builder.page-policy");
 const { siteNow } = require("../../helpers/clock.helper");
 const { withNamedLock } = require("../../helpers/lock.helper");
 const { wallText } = require("../../helpers/db-date.helper");
@@ -92,6 +93,7 @@ const COUNT_SQL = "SELECT id, content_hash AS hash, IF(JSON_VALID(content), JSON
 const COUNTS_KEPT = 1000;
 /* The number of changes of each stored text, by its SHA-256: the same text always holds the same number. */
 const countsByHash = new Map();
+const PREVIEW_REVISION_SQL = "SELECT v.content AS edits, v.content_hash AS hash FROM dtm_page m JOIN dtm_page v ON v.parent_id=m.id AND v.kind='revision' AND v.state='published' AND v.version_no=:version WHERE m.main_entry=:entry AND m.content_type='edits' AND m.deleted_date IS NULL LIMIT 1";
 const RESTORE_SOURCE_SQL = "SELECT id, version_no AS version, content AS edits FROM dtm_page WHERE parent_id = :main AND version_no = :version AND kind = 'revision' AND state = 'published'";
 const NEXT_VERSION_SQL = "SELECT COALESCE(MAX(version_no), 0) + 1 AS next FROM dtm_page WHERE parent_id = :main";
 /* The older columns get the blanks the old site's own pages hold; status '0' keeps the page off the old site's lists. */
@@ -401,7 +403,14 @@ async function list(query = {}, paging = { page: 1, perPage: 25, offset: 0, limi
   const matching = unified ? found.map(item => {
     const position = Number(item.position);
     const row = pageList.rowOf({key:item.screen_key,name:item.page_name,group:item.page_group,path:item.page_path},position,byKey.get(item.screen_key) || {});
-    return {...row, id: item.editor === "blocks" ? -Number(item.main_id) : position+1, editor:item.editor,in_bin:Boolean(item.deleted_date), status:item.editor === "blocks" && !row.live ? "draft" : row.status};
+    const blocks = item.editor === "blocks";
+    return {
+      ...row, id: blocks ? -Number(item.main_id) : position + 1, editor: item.editor, in_bin: Boolean(item.deleted_date),
+      removable: blocks && removablePage(item.screen_key, item.page_path), trashed_at: wallText(item.deleted_date) || null,
+      draft_token: row.draft ? row.draft.version + "." + Number(item.draft_revision) : "none",
+      scheduled_at: wallText(item.scheduled_at) || null, scheduled_version: Number(item.scheduled_version) || null,
+      status: item.scheduled_at ? "scheduled" : blocks && !row.live ? "draft" : row.status,
+    };
   }) : pageList.sortRows(pageList.filterRows(pages, query), paging);
   const total = unified?.total ?? matching.length;
   const rows = (unified ? matching : matching.slice(paging.offset, paging.offset + paging.limit)).map(({ position, ...row }) => row);
@@ -894,7 +903,26 @@ async function picture(key, fieldPath, file, actor) {
   return ok("The picture was uploaded. Save the draft to keep it.", "page_picture", { value, url: pictureUrl(value), width: original.width, height: original.height });
 }
 
+/**
+ * Reads a previous publication for a registered screen without reading its private draft.
+ *
+ * @param {string} key - Registered screen key.
+ * @param {number} version - Positive publication number.
+ * @returns {Promise<object>} Verified field edits or a safe error.
+ */
+async function previewRevision(key, version) {
+  const page = pageOf(key);
+  if (!page) return fail(404, "not_found", UNKNOWN_PAGE);
+  const [[row]] = await sequelize.query(PREVIEW_REVISION_SQL, { replacements: { entry: entryOf(key), version } });
+  if (!row) return fail(404, "not_found", "That published version could not be found.");
+  if (sha256(String(row.edits)) !== row.hash) return fail(409, "damaged", "This version could not be verified. Try another version.");
+  const { screen, failure } = await readScreen(page);
+  if (failure) return failure;
+  return ok("Page version loaded.", "page_version", { version, content: content.groupHostEdits(screen, parseEdits(row.edits)) });
+}
+
 module.exports = {
+  previewRevision: unlessTableMissing(previewRevision),
   list,
   one,
   saveDraft: unlessTableMissing(saveDraft),

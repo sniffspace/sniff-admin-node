@@ -22,7 +22,7 @@ const ROLES = [
   { id: 9, name: "Bookings only", access_level: "admin", access_type: "selected" },
 ];
 const person = (id, roll_id) => ({ id, firstname: `F${id}`, lastname: "Admin", email: "x", roll_id, active: "1", is_deleted: "0", is_2fa_enable: "0", emailverification: "1" });
-const ENGINE = ["open", "history", "liveAt", "saveDraft", "publish", "schedule", "cancelSchedule", "discard", "restore", "markEditing", "stopEditing"];
+const ENGINE = ["deletePermanently", "setPageBin", "unpublishPage", "open", "history", "liveAt", "saveDraft", "publish", "schedule", "cancelSchedule", "discard", "restore", "markEditing", "stopEditing"];
 const URL = "/api/builder/page/parks";
 
 let db;
@@ -65,6 +65,9 @@ const as = async (id) => {
 const PAGE = { sections: [{ id: "s1", type: "section", v: 1, props: {}, blocks: [{ id: "b1", type: "text", v: 1, props: { text: "Parks \u{1F415}" } }] }] };
 /** Every route with a body that passes validation: [method, url, body, engine function, permission]. */
 const ROUTES = [
+  ["post", `${URL}/delete-permanently`, { confirm: true, page_id: 4, trashed_at: "2026-12-18 12:00:00", draft_token: "none", live_version: 1 }, "deletePermanently", "builder.publish"],
+  ["post", `${URL}/unpublish`, { draft_token: "none", live_version: 1 }, "unpublishPage", "builder.publish"],
+  ["put", `${URL}/location`, { draft_token: "none", live_version: 1, in_bin: true }, "setPageBin", "builder.publish"],
   ["get", URL, null, "open", "builder.view"],
   ["get", `${URL}/versions`, null, "history", "builder.view"],
   ["get", `${URL}/live-at?at=2026-12-09%2010:00:00`, null, "liveAt", "builder.view"],
@@ -106,7 +109,10 @@ test("P2.1a: an administrator reaches every route; each calls its engine functio
     assert.deepEqual({ status: result.status, success: result.body.success, type: result.body.type }, { status: 200, success: "1", type: "builder_ok" }, `${route[0]} ${route[1]}`);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].name, route[3]);
-    assert.deepEqual(calls[0].args[0], { kind: "page", key: "parks", name: "parks", slug: "", contentType: "blocks" });
+    if (["deletePermanently", "unpublishPage", "setPageBin"].includes(route[3])) {
+      assert.equal(calls[0].args[0], "parks");
+      assert.deepEqual(calls[0].args[1], route[2]);
+    } else assert.deepEqual(calls[0].args[0], { kind: "page", key: "parks", name: "parks", slug: "", contentType: "blocks" });
   }
 });
 
@@ -222,8 +228,9 @@ test("P2.1a: a database error inside the engine answers 500 without its details"
 
 test("P2.1a: each route asks for exactly its own permission: editing does not allow publishing, and reading allows neither", () => {
   const all = ["builder.view", "builder.edit", "builder.publish"];
-  for (const [method, url, , , needed] of ROUTES) {
-    const path = `/:kind/:key${url.slice(URL.length).split("?")[0]}`;
+  for (const [method, url, , engine, needed] of ROUTES) {
+    const kind = ["deletePermanently", "unpublishPage", "setPageBin"].includes(engine) ? "page" : ":kind";
+    const path = `/${kind}/:key${url.slice(URL.length).split("?")[0]}`;
     const layer = builderRoutes.stack.find((l) => l.route && l.route.path === path && l.route.methods[method]);
     assert.ok(layer, `${method} ${path}`);
     for (const held of all) {

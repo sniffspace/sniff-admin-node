@@ -18,9 +18,10 @@ module.exports = {
   list: listQuerySchema(SORTS).keys({
     group: Joi.string().valid("content", "legal", "site").messages({ "any.only": "Choose a valid page group." }),
     state:Joi.string().valid("active","bin"),
-    status: Joi.string().valid("original", "live", "draft").messages({ "any.only": "Choose original words, changed or draft waiting." }),
+    status: Joi.string().valid("original", "live", "draft", "scheduled").messages({ "any.only": "Choose an original page, a published page, a draft or a scheduled page." }),
   }),
   key: Joi.object({ key: Joi.string().pattern(/^[a-z0-9_]{1,64}$/).required().messages({ "string.pattern.base": "That page name is not valid.", "any.required": "That page name is not valid." }) }),
+  revision: Joi.object({ version: Joi.number().integer().positive().max(999999999).required(), key: Joi.string().pattern(/^[a-z0-9_]{1,64}$/).required().messages({ "string.pattern.base": "That page name is not valid.", "any.required": "That page name is not valid." }) }),
   draft: Joi.object({
     draft_token: draftToken,
     note: Joi.string().trim().max(255).pattern(/^[^<>]*$/).allow("").default("").messages({ "string.max": "The note can be up to 255 characters.", "string.pattern.base": "The note can't contain < or >.", "string.base": "The note must be text." }),

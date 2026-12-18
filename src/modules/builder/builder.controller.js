@@ -222,5 +222,22 @@ const mediaUsed = async (req, res) => answer(res, await media.whereUsed(req.vali
 const mediaHide = async (req, res) => answer(res, await media.hide(req.validParams.id, actor(req)));
 const mediaShow = async (req, res) => answer(res, await media.show(req.validParams.id, actor(req)));
 
+/**
+ * Withdraws the confirmed live version without losing a newer draft.
+ *
+ * @param {object} req - Authenticated publication request.
+ * @param {object} res - Admin API response.
+ * @returns {Promise<object>} The resulting draft or conflict.
+ */
+const unpublishPage = async (req, res) => answer(res, await versions.unpublishPage(req.validParams.key, req.validBody, actor(req)));
 const setPageBin=async(req,res)=>answer(res,await versions.setPageBin(req.validParams.key,req.validBody,actor(req)));
-module.exports = { checkBeforePublish, setPageBin,canvasParts, menuDefaults, blockCatalogue, styleCatalogue, layoutTemplates, pageList, createPage, mediaList, mediaOne, mediaUpload, mediaChange, mediaUsed, mediaHide, mediaShow, libraryList, libraryOne, libraryAdd, libraryChange, libraryUsed, libraryBin, libraryRestore, redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };
+/**
+ * Applies a confirmed permanent deletion to a single page in Trash.
+ *
+ * @param {object} req - Authorised page and confirmation.
+ * @param {object} res - Admin API response.
+ * @returns {Promise<object>} Standard admin response.
+ */
+const deletePermanently = async (req, res) => answer(res, await versions.deletePermanently(req.validParams.key, req.validBody, actor(req)));
+
+module.exports = { deletePermanently, unpublishPage, checkBeforePublish, setPageBin,canvasParts, menuDefaults, blockCatalogue, styleCatalogue, layoutTemplates, pageList, createPage, mediaList, mediaOne, mediaUpload, mediaChange, mediaUsed, mediaHide, mediaShow, libraryList, libraryOne, libraryAdd, libraryChange, libraryUsed, libraryBin, libraryRestore, redirectList, redirectOne, redirectAdd, redirectChange, redirectBin, redirectRestore, open, history, liveAt, oneVersion, compare, makePreview, endPreviews, saveDraft, startParts, partsStatus, receivePart, finishParts, cancelParts, discard, restore, markEditing, stopEditing, publish, schedule, cancelSchedule };

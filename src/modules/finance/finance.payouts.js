@@ -15,7 +15,7 @@ const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
 const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, siteWallIso } = require("./finance.helper");
-const { cleanSearch, wordsWithPeople, anywhere, isNumber } = require("../../helpers/search.helper");
+const { numberMatches, cleanSearch, wordsWithPeople, anywhere, isNumber } = require("../../helpers/search.helper");
 const invoice = require("./invoice/invoice.file");
 const mail = require("./finance.payout-mail");
 
@@ -181,7 +181,7 @@ const sortRows = (rows, sort, order) => {
  */
 /**
  * Keeps the hosts that every word of the search matches (owner, 18 Dec 2026). A number word is the host's id or
- * account number exactly; any other word is found anywhere in the first name, or in the real surname, email or
+ * account number in full or in part. Any other word is found anywhere in the first name, or in the real surname, email or
  * mobile through the identity index.
  *
  * @param {number[]} hostIds - The hosts of the month, in their order.
@@ -196,7 +196,8 @@ const hostsMatching = async (hostIds, search) => {
     if (!kept.length) break;
     const match = new Set((word.people || []).map(Number));
     const [hits] = isNumber(word.text)
-      ? await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND (id = :num OR accountid = :num)`, { replacements: { ids: kept, num: Number(word.text) } })
+      ? await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND (${numberMatches(["id", "accountid"], ":num", ":like").join(" OR ")})`,
+        { replacements: { ids: kept, num: Number(word.text), like: anywhere(word.text) } })
       : await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND firstname LIKE :like COLLATE utf8mb4_unicode_ci`, { replacements: { ids: kept, like: anywhere(word.text) } });
     hits.forEach((h) => match.add(Number(h.id)));
     kept = kept.filter((id) => match.has(id));

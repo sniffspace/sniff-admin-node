@@ -114,12 +114,12 @@ test("reviews: a booking code is matched anywhere and every word must be found, 
   assert.equal(params.people0, undefined);
 });
 
-test("reviews: a number word is also the review id exactly, never an id 'anywhere'", () => {
+test("reviews: digits find exact review IDs and fragments", () => {
   const { sql, params } = reviews.buildWhere({ search: "500290" });
   assert.equal(params.num0, 500290);
   assert.match(sql, /r\.id = :num0/);
   assert.equal(params.like0, "%500290%");
-  assert.doesNotMatch(sql, /r\.id LIKE/);
+  assert.match(sql, /CAST\(r\.id AS CHAR\) LIKE :like0/);
 });
 
 test("reviews: each word asks the identity index on its own; a word it cannot answer gives the notice", async () => {
@@ -217,7 +217,7 @@ test("space calendar: '96B' is a booking code matched anywhere, and every word m
 const spacesQ = require("../src/modules/spaces/spaces.queries");
 const spacesHelper = require("../src/modules/spaces/spaces.helper");
 
-test("spaces: every word must be found, each in any of the eight fields; a number is also the space id exactly", () => {
+test("spaces: every word must be found, each in any of the eight fields; digits can be part of the space ID", () => {
   const w = spacesQ.buildWhere({ words: [{ text: "Yard" }, { text: "Bondi", people: [9] }, { text: "565" }] });
   assert.equal(w.replacements.like0, "%Yard%");
   assert.equal((w.where.match(/LIKE :like1 COLLATE utf8mb4_unicode_ci/g) || []).length, 8, "name, suburb, postcode, state, address, street, city, host first name");

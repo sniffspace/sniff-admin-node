@@ -2,7 +2,7 @@ const { sequelize } = require("../../bootstrap/database");
 const { ok, fail } = require("../finance/finance.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { addDays } = require("../dashboard/dashboard.helper");
-const { searchWords, wordGroups } = require("../../helpers/search.helper");
+const { numberMatches, searchWords, wordGroups } = require("../../helpers/search.helper");
 
 const statuses = ["new","reviewed","closed"];
 const sorts = {id:"r.id", reference:"r.reference", status:"r.status", booking_number:"r.booking_number", space_name:"r.space_name", incident_date:"r.incident_date", created_date:"r.created_date"};
@@ -17,7 +17,7 @@ function filters(q) {
   /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any field (OR); a number is also the id. */
   const found=wordGroups(searchWords(q.search).map((text)=>({text})),(w)=>[
     `r.reference LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,`r.booking_number LIKE ${w.like}`,`r.space_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
-    `r.guest_full_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,`r.guest_email LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,...(w.num?[`r.id = ${w.num}`]:[])]);
+    `r.guest_full_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,`r.guest_email LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,...numberMatches(["r.id"], w.num, w.like)]);
   if(found.sql){terms.push(found.sql);Object.assign(values,found.replacements);}
   if(q.sent_from){terms.push("r.created_date >= :start");values.start=q.sent_from+" 00:00:00";}
   if(q.sent_to){terms.push("r.created_date < :end");values.end=addDays(q.sent_to,1)+" 00:00:00";}

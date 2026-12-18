@@ -44,6 +44,20 @@ router.put("/home/faqs/:id", requirePermission("pages.edit"), validate(faq.param
 const seo = require("./pages.seo");
 router.get("/:key/seo", requirePermission("pages.view"), validate(v.key, "params"), seo.handle(false));
 router.put("/:key/seo", requirePermission("pages.edit"), validate(v.key, "params"), validate(seo.body), seo.handle(false));
+/**
+ * @openapi
+ * /api/pages/{key}/versions/{version}:
+ *   get:
+ *     summary: Preview published field changes for a registered page
+ *     responses:
+ *       200: { description: Verified publication }
+ *       400: { description: Invalid page or version }
+ *       401: { description: Sign in required }
+ *       403: { description: Page viewing access required }
+ *       404: { description: Unknown or unpublished version }
+ *       409: { description: Revision could not be verified }
+ */
+router.get("/:key/versions/:version", requirePermission("pages.view"), validate(v.revision, "params"), controller.previewRevision);
 router.get("/:key", requirePermission("pages.view"), validate(v.key, "params"), controller.one);
 router.put("/:key/draft", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.draft), controller.saveDraft);
 router.post("/:key/publish", requirePermission("pages.edit"), validate(v.key, "params"), validate(v.token), controller.publish);

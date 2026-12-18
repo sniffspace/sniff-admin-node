@@ -1,6 +1,7 @@
 const response = require("../../helpers/response.helper");
 const log = require("../../helpers/log.helper");
 const store = require("./site-config.store");
+const { catalogueSearch } = require("../../helpers/search.helper");
 
 /**
  * Loads the public settings catalogue for a permitted administrator.
@@ -10,7 +11,16 @@ const store = require("./site-config.store");
  */
 async function list(req, res) {
   try {
-    return response.success(res, "Site settings", "site_config", { rows: await store.list() });
+    const { search, category } = req.validQuery;
+    // Only the public catalogue may participate, including in category names and counts.
+    const settings = await store.list();
+    const groups = [...new Set(settings.map(row => row.group))];
+    const matches = catalogueSearch(search);
+    const rows = settings.filter(row => (!category || row.group === category) &&
+      matches(row.group, row.label, row.help, row.value));
+    return response.success(res, "Site settings", "site_config", {
+      rows, groups, total: rows.length, available: settings.length,
+    });
   } catch {
     return response.error(res, "Site settings are unavailable. Please try again.", 503, "unavailable");
   }

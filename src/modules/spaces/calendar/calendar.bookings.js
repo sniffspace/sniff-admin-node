@@ -5,7 +5,7 @@
 const { sequelize } = require("../../../bootstrap/database");
 const { identity } = require("../../../services/identity.service");
 const { showsReal, listIdentity, listIdentityNotice } = require("../../../helpers/list-identity.helper");
-const { cleanSearch, wordsWithPeople, wordGroups } = require("../../../helpers/search.helper");
+const { numberMatches, cleanSearch, wordsWithPeople, wordGroups } = require("../../../helpers/search.helper");
 const { resolveBookingTimeZoneOffsetMinutes, localDateKey } = require("./app/services/spaceTimezone.service");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
@@ -27,7 +27,7 @@ const searchWhere = async (search) => {
   const found = wordGroups(words, (w) => [
     `b.booking_id LIKE ${w.like}`,
     `b.user_id IN (SELECT u.id FROM dtm_user u WHERE u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`,
-    ...(w.num ? [`b.id = ${w.num}`] : []),
+    ...numberMatches(["b.id"], w.num, w.like),
     ...(w.people ? [`b.user_id IN (${w.people})`] : []),
   ]);
   return { sql: found.sql, params: found.replacements, notice: unavailable ? "Search by email, mobile or surname is not available right now." : null };

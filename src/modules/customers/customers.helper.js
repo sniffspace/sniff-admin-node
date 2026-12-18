@@ -16,6 +16,7 @@
 // real value cannot be read the field is null and the answer says why.
 const { dayOrNull } = require("../../helpers/db-date.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
+const { searchWords } = require("../../helpers/search.helper");
 const { queries } = require("./customers.queries");
 const { registrationUrl } = require("./customers.overview");
 const { futurePage } = require("./customers.upcoming");
@@ -119,40 +120,40 @@ const toFilters = async (q, revealed = true) => {
     search: q.search ? q.search.trim() : "",
   };
   let notice = null;
-  // An explicit account number needs only the primary key. Keep phone numbers on the contact search path.
-  if (/^#[1-9]\d{0,9}$/.test(filters.search) || (q.overview && /^[1-9]\d{7}$/.test(filters.search))) {
-    filters.account_id = Number(filters.search.replace(/^#/, ""));
+  // The hash is an explicit account lookup. Plain digits can occur anywhere in the account number.
+  if (/^#\s*[1-9]\d{0,9}$/.test(filters.search)) {
+    filters.account_id = Number(filters.search.slice(1).trim());
     return { filters, notice };
   }
-  /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
-     surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). */
-  if (filters.search.length >= 2) {
-    if (identity.available()) {
-      /* Any PART of an email, surname or mobile (the decrypted search index), any case. */
-      const whole = await identity.search(filters.search, { names: true, bounded: true });
-      if (!whole.ok) notice = "Search by email, mobile or surname is not available right now - showing matches by name and ID only.";
-      else {
-        if (whole.partial) notice = "Email and surname search is temporarily unavailable. Showing available matches.";
-        filters.search_ids = whole.ids;
-        /* "Sarah O'Brien": every word must match the first name (main table) or the surname / email / mobile (index). */
-        const words = filters.search.split(/\s+/).filter((w) => w.length >= 2);
-        // The identity service already intersects every word. Legacy consumers also request the individual matches.
-        if (!q.overview && words.length >= 2 && !/^[\d\s()+-]+$/.test(filters.search)) {
-          filters.search_words = [];
-          for (const w of words.slice(0, 5)) {
-            const part = await identity.search(w, { names: true, bounded: true });
-            filters.search_words.push({ word: w, ids: part.ok ? part.ids : [] });
-          }
-        }
-      }
-    } else {
-      /* Without the store only the Laravel service's WHOLE-value lookup is possible. */
-      const found = await laravel.searchUsers(filters.search.toLowerCase());
-      if (found.ok) filters.search_ids = found.ids;
-      notice = found.ok
-        ? "Search by email, mobile or surname is not set up yet (LARAVEL_BASE_URL in the admin's .env)."
+  const words = searchWords(filters.search);
+  const phone = /^[\d\s()+-]+$/.test(filters.search) && /[\s()+-]/.test(filters.search);
+  if (!phone) filters.search = words.join(" ");
+  const available = identity.available();
+  /**
+   * Finds customer IDs for one word without disclosing the contact values.
+   *
+   * @param {string} text - One word or a formatted phone number.
+   * @returns {Promise<number[]>} Matching IDs even when only some sources answer.
+   */
+  const lookup = async text => {
+    if (text.length < 2) return [];
+    const found = available
+      ? await identity.search(text, { names: true, bounded: true })
+      : await laravel.searchUsers(text.toLowerCase());
+    if (!found.ok || !available || found.partial) {
+      notice = found.ok || words.length > 1
+        ? "Some contact details could not be searched. Showing available matches."
         : "Search by email, mobile or surname is not available right now - showing matches by name and ID only.";
     }
+    return found.ok ? found.ids : [];
+  };
+  if (!phone && words.length > 1) {
+    // A name and an account fragment can belong to different columns on the same customer.
+    const parts = await Promise.all(words.map(lookup));
+    filters.search_words = words.map((word, i) => ({ word, ids: parts[i] }));
+  } else if (filters.search.length >= 2) {
+    const ids = await lookup(filters.search);
+    if (ids.length || !notice) filters.search_ids = ids;
   }
   return { filters, notice };
 };

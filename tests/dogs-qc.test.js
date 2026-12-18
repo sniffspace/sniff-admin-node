@@ -32,7 +32,7 @@ test('an unmatched booking number cannot broaden the dog search', async t => {
   } finally { queries.bookingDogIds = original; }
 });
 
-test('booking lookup uses an exact code and indexed booking-dog links', async () => {
+test('booking lookup matches code fragments through booking-dog links without a row cap', async () => {
   const { queries } = require('../src/modules/dogs/dogs.queries');
   const { sequelize } = require('../src/bootstrap/database');
   const original = sequelize.query;
@@ -43,10 +43,10 @@ test('booking lookup uses an exact code and indexed booking-dog links', async ()
       return sql.includes('FROM dtm_booking_dog') ? [[{ dog_id: 248 }, { dog_id: 249 }]] : [[{ id: 81 }]];
     };
     assert.deepEqual(await queries.bookingDogIds('500185B'), [248, 249]);
-    assert.equal(seen[0].options.replacements.bookingCode, '500185B');
-    assert.match(seen[0].sql, /b\.booking_id = :bookingCode/);
-    assert.deepEqual(seen[1].options.replacements.bookingRowIds, [81]);
-    assert.match(seen[1].sql, /bd\.booking_id IN \(:bookingRowIds\)/);
+    assert.equal(seen[0].options.replacements.bookingCode, '%500185B%');
+    assert.match(seen[0].sql, /b\.booking_id LIKE :bookingCode/);
+    assert.match(seen[0].sql, /b\.id = bd\.booking_id/);
+    assert.doesNotMatch(seen[0].sql, /LIMIT 20/);
   } finally { sequelize.query = original; }
 });
 
@@ -132,7 +132,8 @@ test('dog search finds the owner by ID or first name, with real identity matches
     assert.equal(hiddenSql.params.namePart, '%Smith%');
     const numeric = buildWhere({ search: '990000805' });
     assert.match(numeric.sql, /d\.userid = :searchId/);
-    assert.doesNotMatch(numeric.sql, /LIKE/, 'numeric ID search should avoid a full text scan');
+    assert.doesNotMatch(numeric.sql, /d\.name LIKE/, 'numeric ID search should avoid a full name scan');
+    assert.equal(numeric.params.idPart, '%990000805%');
     assert.equal(numeric.params.searchId, 990000805);
     const revealed = await searchFiltersFor({ search: 'Smith' }, true);
     assert.equal(searches, 2);

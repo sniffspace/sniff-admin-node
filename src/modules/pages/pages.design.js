@@ -77,13 +77,19 @@ function checkDesign(raw, screen, mode = "draft", edits = []) {
   }
   const extra = {};
   if (value.rowSlots !== undefined) {
-    const invalid = { error: "Choose an existing card for each group of blocks." };
+    const invalid = { error: "Choose a visible section, banner field or card for each group of blocks." };
     if (!object(value.rowSlots)) return invalid;
     const targets = new Set();
     const counts = new Map();
+    const anchors = new Set();
     for (const section of require("./pages.content").inventory(screen).sections) {
       if (section.locked) continue;
+      anchors.add(section.switch_path);
       for (const field of section.fields) {
+        if ((section.type === "hero_section" || section.id === "hero_section") && field.kind === "text" && !field.locked &&
+            /^sections\/[^/]+\/data\/(title|kicker|description|mobile_description|desktop_description)$/.test(field.path)) {
+          anchors.add(field.path);
+        }
         if (field.of === "object" && !field.locked && !field.fixed && !field.path.endsWith("/ctas")) counts.set(field.path, field.value.length);
       }
     }
@@ -97,6 +103,10 @@ function checkDesign(raw, screen, mode = "draft", edits = []) {
     for (const [id, path] of Object.entries(value.rowSlots)) {
       const host = roots.get(id);
       if (!host || host.type !== "section" || ordered.has(id) || containsSlot(host) || typeof path !== "string" || targets.has(path)) return invalid;
+      if (anchors.has(path)) {
+        targets.add(path);
+        continue;
+      }
       const split = path.lastIndexOf("/");
       const count = counts.get(path.slice(0, split));
       const index = path.slice(split + 1);

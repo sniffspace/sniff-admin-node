@@ -1,6 +1,6 @@
 const Joi = require("joi");
 const { PERMISSIONS } = require("../../config/permissions");
-const { listQuerySchema } = require("../../helpers/pagination.helper");
+const { listQuerySchema, searchField } = require("../../helpers/pagination.helper");
 const { ADMIN_SORTS } = require("./access.helper");
 const { verificationFields } = require("../../services/account-provisioning.service");
 const { nameRule } = require("../customers/customers.edit");
@@ -43,6 +43,7 @@ const flag = (label) =>
 
 module.exports = {
   idParam: Joi.object({ id }),
+  listRoles: Joi.object({ search: searchField }),
   createRole: Joi.object({ name: roleName.required(), permissions: permissions.default([]) }),
   updateRole: Joi.object({ name: roleName, permissions, full_access: Joi.boolean() })
     .or("name", "permissions", "full_access")

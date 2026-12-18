@@ -14,9 +14,10 @@
 // never written here. Dates are written in the site clock (Sydney), as everywhere in the project.
 // The HTTP routes, permissions and request validation that call this are P2.1.
 const crypto = require("node:crypto");
+const { removablePage } = require("./builder.page-policy");
 const { sequelize } = require("../../bootstrap/database");
 const { siteNow } = require("../../helpers/clock.helper");
-const { withNamedLock } = require("../../helpers/lock.helper");
+const { withNamedLock, withNamedLocks } = require("../../helpers/lock.helper");
 const { wallText } = require("../../helpers/db-date.helper");
 const log = require("../../helpers/log.helper");
 const { prepareContent, verifyStored } = require("./builder.content");
@@ -43,7 +44,12 @@ const OLD_COLUMNS = "description, image_name, image_title, image_alt, gallery_im
 const OLD_VALUES = "'', '', '', '', '', '', '', '', 0, '0', :now, :now, :by, ''";
 const SQL = Object.freeze({
   /* The main row, through uq_page_main_entry. Never its content: that can be 12 MB. */
-  MAIN: "SELECT id, name, slug, state, version_no, content_type, serve_from_builder, published_date, editing_by, editing_since, deleted_date FROM dtm_page WHERE main_entry = :entry",
+  MAIN: "SELECT id, entry_key, name, slug, state, version_no, content_type, serve_from_builder, published_date, editing_by, editing_since, deleted_date FROM dtm_page WHERE main_entry = :entry",
+  UNPUBLISH: "UPDATE dtm_page SET state='unpublished', version_no=0, published_by=NULL, published_date=NULL, updated_by=:by, updated_date=:now, lock_version=lock_version+1 WHERE id=:id AND kind='page' AND parent_id IS NULL AND content_type='blocks' AND deleted_date IS NULL AND state='published' AND version_no=:version",
+  LOCK_TRASH: "SELECT id FROM dtm_page WHERE id=:main AND entry_key=:key AND kind='page' AND parent_id IS NULL AND content_type='blocks' AND deleted_date=:trashed AND version_no=:version FOR UPDATE",
+  PAGE_REDIRECT: "SELECT id FROM dtm_page_redirect WHERE deleted_date IS NULL AND (to_page_id=:main OR to_path=:path) LIMIT 1",
+  DELETE_REVISIONS: "DELETE FROM dtm_page WHERE kind='revision' AND parent_id=:main",
+  DELETE_PAGE: "DELETE FROM dtm_page WHERE id=:main AND entry_key=:key AND kind='page' AND parent_id IS NULL AND content_type='blocks' AND deleted_date=:trashed AND version_no=:version",
   BIN_PAGE: "UPDATE dtm_page SET deleted_date=:now, updated_by=:by, updated_date=:now WHERE id=:id AND kind='page' AND content_type='blocks' AND deleted_date IS NULL",
   RESTORE_PAGE: "UPDATE dtm_page SET deleted_date=NULL, updated_by=:by, updated_date=:now WHERE id=:id AND kind='page' AND content_type='blocks' AND deleted_date IS NOT NULL",
   /* The one open draft, through uq_page_open_draft. */
@@ -646,19 +652,121 @@ async function stopEditing(entry, actor) {
   return ok("Noted.", "builder_editing", null);
 }
 
-/** Moves a managed page into or out of the bin under its edit lock, retaining all revisions. */
-async function setPageBin(key,body,actor){
-  const entry={kind:"page",key,contentType:"blocks"};
-  return locked(entry,async()=>{
-    const main=await mainOf(entry);
-    if(!main||main.content_type!=="blocks")return fail(404,"not_found","This managed page could not be found.");
-    if(Boolean(main.deleted_date)===body.in_bin)return ok("Page is already in the selected location.","builder_page_location",{in_bin:body.in_bin});
-    const draft=await draftOf(main);
-    if(tokenOf(draft)!==body.draft_token||Number(main.version_no)!==body.live_version)return changedAnswer(draft);
-    await run(body.in_bin?SQL.BIN_PAGE:SQL.RESTORE_PAGE,{id:main.id,by:actor.id,now:siteNow(new Date())});
-    await record(actor,entry,body.in_bin?"Builder page moved to bin":"Builder page restored",main.name,{id:main.id});
-    return ok(body.in_bin?"Page moved to bin.":"Page restored.","builder_page_location",{in_bin:body.in_bin});
+/**
+ * Checks the page and both revisions under the same lock used by Save and Publish.
+ *
+ * @param {object} entry - Page identity.
+ * @param {object} body - Revisions shown when the action was confirmed.
+ * @param {string} now - Sydney wall clock.
+ * @param {boolean} permanent - Refuse scheduled releases and leave active pages untouched.
+ * @returns {Promise<object>} The locked page, draft or a refusal.
+ */
+async function changeablePage(entry, body, now, permanent = false) {
+  const main = await mainOf(entry);
+  if (!main || main.content_type !== "blocks") return { problem: fail(404, "not_found", "This managed page could not be found.") };
+  if (!removablePage(main.entry_key || entry.key, main.slug)) {
+    return { problem: fail(403, "protected_page", "The homepage and built-in pages must stay available.") };
+  }
+  if (!permanent && !main.deleted_date) await applyDue(main, now);
+  const draft = await draftOf(main);
+  if (tokenOf(draft) !== body.draft_token || Number(main.version_no) !== body.live_version) return { problem: changedAnswer(draft) };
+  if ((await rowsOf(SQL.SCHEDULED, { main: main.id })).length && (permanent || !main.deleted_date)) {
+    return { problem: fail(409, "schedule_pending", "Cancel the scheduled publication before taking this page offline.") };
+  }
+  return { main, draft };
+}
+
+/**
+ * Switches a published page back to a private draft, preserving any newer work.
+ *
+ * @param {string} key - Page key.
+ * @param {object} body - Confirmed draft token and live version.
+ * @param {object} actor - Admin with publication access.
+ * @returns {Promise<object>} The retained or copied draft token.
+ */
+async function unpublishPage(key, body, actor) {
+  const entry = { kind: "page", key, contentType: "blocks" };
+  return locked(entry, async () => {
+    const now = siteNow(new Date());
+    const { main, draft, problem } = await changeablePage(entry, body, now);
+    if (problem) return problem;
+    if (main.deleted_date || main.state !== "published" || !body.live_version) return changedAnswer(draft);
+    const [source] = draft ? [] : await rowsOf(SQL.VERSION, { main: main.id, version: body.live_version });
+    if (!draft && (!source || !verifyStored(source))) return fail(409, "damaged", DAMAGED);
+    const token = await sequelize.transaction(async transaction => {
+      // Withdraw first so a concurrent update cannot leave a new draft beside an unchanged public page.
+      const result = await run(SQL.UNPUBLISH, { id: main.id, version: body.live_version, now, by: actor.id }, transaction);
+      if (affectedOf(result) !== 1) return null;
+      if (draft) return tokenOf(draft);
+      const [[next]] = await run(SQL.NEXT_VERSION, { main: main.id }, transaction);
+      const version = Number(next.next);
+      await run(SQL.INSERT_DRAFT, {
+        key, main: main.id, slug: main.slug, name: main.name, type: "blocks", version, by: actor.id, now,
+        content: String(source.content), bytes: source.content_bytes, hash: source.content_hash, from: source.id,
+        note: "Switched to draft from version " + body.live_version,
+      }, transaction);
+      return version + ".1";
+    });
+    if (!token) return changedAnswer(draft);
+    await record(actor, entry, "Builder page switched to draft", main.name, { id: main.id, version: body.live_version });
+    return ok("Page switched to draft.", "builder_page_unpublished", { draft_token: token, live_version: 0 });
   });
 }
 
-module.exports = { setPageBin,SQL, EDITING_SECONDS, KINDS, LIBRARY_KINDS, affectedOf, insertIdOf, createPage, open, history, readVersion, compare, saveDraft, publish, schedule, cancelSchedule, discard, restore, liveAt, markEditing, stopEditing };
+/**
+ * Moves a managed page into or out of the bin while retaining every revision.
+ *
+ * @param {string} key - Page key.
+ * @param {object} body - Requested location and confirmed revisions.
+ * @param {object} actor - Admin with publication access.
+ * @returns {Promise<object>} Updated location or a conflict.
+ */
+async function setPageBin(key, body, actor) {
+  const entry = { kind: "page", key, contentType: "blocks" };
+  return locked(entry, async () => {
+    const now = siteNow(new Date());
+    const { main, draft, problem } = await changeablePage(entry, body, now);
+    if (problem) return problem;
+    if (Boolean(main.deleted_date) === body.in_bin) return ok("Page is already in the selected location.", "builder_page_location", { in_bin: body.in_bin });
+    const result = await run(body.in_bin ? SQL.BIN_PAGE : SQL.RESTORE_PAGE, { id: main.id, by: actor.id, now });
+    if (affectedOf(result) !== 1) return changedAnswer(draft);
+    await record(actor, entry, body.in_bin ? "Builder page moved to bin" : "Builder page restored", main.name, { id: main.id });
+    return ok(body.in_bin ? "Page moved to Trash." : "Page restored.", "builder_page_location", { in_bin: body.in_bin });
+  });
+}
+
+/**
+ * Permanently removes a custom page from Trash without affecting other pages or media.
+ *
+ * @param {string} key - Page key in the original confirmation.
+ * @param {object} body - Confirmed page ID, Trash date and revisions.
+ * @param {object} actor - Admin with publication access.
+ * @returns {Promise<object>} Completion or the reason the page must stay in Trash.
+ */
+async function deletePermanently(key, body, actor) {
+  if (body.confirm !== true) return fail(422, "confirmation_required", "Confirm permanent deletion first.");
+  const entry = { kind: "page", key, contentType: "blocks" };
+  return withNamedLocks([ADDRESS_LOCK, lockOf(entry)], BUSY, async () => {
+    const { main, problem } = await changeablePage(entry, body, siteNow(new Date()), true);
+    if (problem) return problem;
+    const stale = fail(409, "trash_changed", "This page has changed. Refresh Trash before deleting it.");
+    if (!main.deleted_date || main.id !== body.page_id || wallText(main.deleted_date) !== body.trashed_at) return stale;
+    const params = { main: main.id, key, trashed: body.trashed_at, version: body.live_version, path: "/" + main.slug.replace(/^\/+/, "") };
+    if ((await rowsOf(SQL.PAGE_REDIRECT, params)).length) {
+      return fail(409, "redirect_target", "Update any redirects pointing to this page before deleting it.");
+    }
+    const removed = await sequelize.transaction(async transaction => {
+      const [[row]] = await run(SQL.LOCK_TRASH, params, transaction);
+      if (!row) return false;
+      await run(SQL.DELETE_REVISIONS, params, transaction);
+      const result = await run(SQL.DELETE_PAGE, params, transaction);
+      if (affectedOf(result) !== 1) throw new Error("Could not remove the locked page from Trash.");
+      return true;
+    });
+    if (!removed) return stale;
+    await record(actor, entry, "Builder page permanently deleted", main.name, { id: main.id });
+    return ok("Page permanently deleted.", "builder_page_deleted", { id: main.id });
+  });
+}
+
+module.exports = { deletePermanently, unpublishPage, setPageBin, SQL, EDITING_SECONDS, KINDS, LIBRARY_KINDS, affectedOf, insertIdOf, createPage, open, history, readVersion, compare, saveDraft, publish, schedule, cancelSchedule, discard, restore, liveAt, markEditing, stopEditing };

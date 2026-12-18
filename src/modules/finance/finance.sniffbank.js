@@ -28,7 +28,7 @@ const gateway = require("../../services/gateway.service");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { ledgerKey } = require("../bookings/bookings.helper");
 const { ok, fail, hint, cents, dollars, insertIdOf, Refused, isoOf, dayOf, CREDIT_SNIFFSPACE, creditForBooking } = require("./finance.helper");
-const { cleanSearch, wordsWithPeople, wordGroups } = require("../../helpers/search.helper");
+const { numberMatches, cleanSearch, wordsWithPeople, wordGroups } = require("../../helpers/search.helper");
 
 /* Live's own words (read from live's wallet history 2026-10-25). */
 const TRANSFERS = Object.freeze({
@@ -76,7 +76,7 @@ const NEWEST = `(SELECT userid, MAX(id) AS id, COUNT(*) AS n FROM dtm_dog_transa
 const searchWhere = async (search, column) => {
   const { words, unavailable } = await wordsWithPeople(cleanSearch(search), (text) => identity.search(text, { names: true }));
   const found = wordGroups(words, (w) => [
-    ...(w.num ? [`${column} = ${w.num}`] : [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`]),
+    ...(w.num ? numberMatches([column], w.num, w.like) : [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`]),
     ...(w.people ? [`${column} IN (${w.people})`] : []),
   ]);
   return { sql: found.sql ? ` AND ${found.sql}` : "", replacements: found.replacements, notice: unavailable ? "Search by email, mobile or surname is not available right now." : null };
@@ -129,12 +129,12 @@ const movementWhere = async (q) => {
     replacements.createdTo = dayStartUtc(addDays(q.created_to, 1));
   }
   let notice = null;
-  /* Every word must be found (owner, 18 Dec 2026); a number word is the booking, guest or row id exactly. */
+  /* Every word must be found (owner, 18 Dec 2026); digits also match part of a booking, guest or row ID. */
   const { words, unavailable } = await wordsWithPeople(cleanSearch(q.search), (text) => identity.search(text, { names: true }));
   const found = wordGroups(words, (w) => [
     `t.description LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
     ...(w.num
-      ? [`t.booking_id = ${w.num}`, `t.userid = ${w.num}`, `t.id = ${w.num}`]
+      ? numberMatches(["t.booking_id", "t.userid", "t.id"], w.num, w.like)
       : [`t.userid IN (SELECT u2.id FROM dtm_user u2 WHERE u2.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`]),
     ...(w.people ? [`t.userid IN (${w.people})`] : []),
   ]);

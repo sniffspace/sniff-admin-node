@@ -1,4 +1,5 @@
 const Joi = require("joi");
+const { searchField } = require("../../helpers/pagination.helper");
 const { validate } = require("../../middlewares/validate.middleware");
 
 // The same table also contains credentials, notification recipients and operational switches.
@@ -123,4 +124,9 @@ function update(req, res, next) {
   return changes.get(req.validParams.key)(req, res, next);
 }
 
-module.exports = { fields, keys, params, update, rules, query: Joi.object({}) };
+const query = Joi.object({
+  search: searchField,
+  category: Joi.string().trim().allow("").valid(...new Set(fields.map(field => field.group))),
+});
+
+module.exports = { fields, keys, params, update, rules, query };

@@ -11,6 +11,7 @@
 //   - guards myAdmin lacks: no self-lockout, never zero full-access admins,
 //     no deleting a role that people still hold.
 const models = require("../../models");
+const { catalogueSearch } = require("../../helpers/search.helper");
 const { ACTIONS, PERMISSIONS, PERMISSION_SET, MANAGED_PAIRS, pairKey, isMapped, permissionsForRole } = require("../../config/permissions");
 const { siteNow } = require("../../helpers/clock.helper");
 const log = require("../../helpers/log.helper");
@@ -102,9 +103,18 @@ const describeRoles = async (roles) => {
   return { rows, catalogue };
 };
 
-const listRoles = async () => {
+/**
+ * Searches administrator roles before reading their member counts and permissions.
+ *
+ * @param {{search?:string}} query - Validated role search.
+ * @returns {Promise<object>} Matching roles and catalogue totals.
+ */
+const listRoles = async ({ search } = {}) => {
   const roles = (await allRoles()).filter(isAdminRole).sort((a, b) => a.id - b.id);
-  return ok("Roles", "role_list", await describeRoles(roles));
+  const matches = catalogueSearch(search);
+  const selected = roles.filter(role => matches(role.id, role.name));
+  const data = await describeRoles(selected);
+  return ok("Roles", "role_list", { ...data, available: roles.length, total: selected.length });
 };
 
 const getRole = async (id) => {
@@ -318,10 +328,10 @@ const listAdmins = async ({ page, perPage, sort, order, search, role_id: roleId,
   /* Real email / surname only after the access code, from the sign-in store - on the list too, until the window ends
      (owner, 4 Dec 2026), read as a list's are: one still being read keeps the masked copies for that moment. */
   const lookup = revealed ? await identity.forList(users.map((u) => u.id)) : null;
-  const term = String(search || "").trim().toLowerCase();
+  const matches = catalogueSearch(search);
   const row = (u) => (showsReal(revealed, lookup, u.id) ? adminRow(u, rolesById, lookup, true) : { ...adminRow(u, rolesById, null, false), identity: isPending(revealed, lookup, u.id) ? "pending" : "masked" });
   let rows = users.map(row);
-  if (term) rows = rows.filter((r) => String(r.id) === term || r.firstname.toLowerCase().includes(term) || (r.role && r.role.name.toLowerCase().includes(term)));
+  if (search) rows = rows.filter(r => matches(r.id, r.firstname, r.role?.name));
   if (roleId !== undefined) rows = rows.filter((r) => r.role && String(r.role.id) === String(roleId));
   if (active !== undefined) rows = rows.filter((r) => r.active === active);
   if (twoFa !== undefined) rows = rows.filter((r) => r.is_2fa_enable === twoFa);

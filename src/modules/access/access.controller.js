@@ -16,7 +16,7 @@ const idOf = (req) => Number(req.params.id);
 /* CHANGE-2820 - real admin email / surname only after the access code. */
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
-exports.listRoles = async (req, res) => answer(res, await helper.listRoles());
+exports.listRoles = async (req, res) => answer(res, await helper.listRoles(req.validQuery));
 exports.getRole = async (req, res) => answer(res, await helper.getRole(idOf(req)));
 exports.createRole = async (req, res) => answer(res, await helper.createRole(req.validBody, actor(req)));
 exports.updateRole = async (req, res) => answer(res, await helper.updateRole(idOf(req), req.validBody, actor(req)));

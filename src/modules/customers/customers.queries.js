@@ -5,6 +5,7 @@ const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { utcNow } = require("../../helpers/clock.helper");
 const { customerRollIds, forgetRolls, customerSql, notDeletedSql } = require("../../helpers/customer-rule.helper");
+const { customerMatches, wordGroups } = require("../../helpers/search.helper");
 const overview = require("./customers.overview");
 const { select: timedSelect, boundedInt } = require("../logs/logs.queries");
 
@@ -146,33 +147,14 @@ const buildWhere = (f) => {
   }
   if (f.never_signed_in) where.push("u.last_login_time IS NULL");
 
-  /* Search: the id, part of the first name (stored in clear), or the people the
-     sign-in service matched by their whole email / mobile / surname. */
   if (f.account_id) {
     where.push("u.id = :accountId");
     replacements.accountId = f.account_id;
   } else if (f.search) {
-    const any = ["u.firstname LIKE :like COLLATE utf8mb4_unicode_ci"];
-    replacements.like = `%${f.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    if (/^\d{1,10}$/.test(f.search)) {
-      any.push("u.id = :searchId");
-      replacements.searchId = Number(f.search);
-    }
-    if (f.search_ids && f.search_ids.length) {
-      any.push("u.id IN (:searchIds)");
-      replacements.searchIds = f.search_ids;
-    }
-    /* Several words: each must match the first name, or the surname / email / mobile ids found for it. */
-    if (f.search_words && f.search_words.length >= 2) {
-      const all = f.search_words.map((w, i) => {
-        replacements[`wordLike${i}`] = `%${w.word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-        if (!w.ids.length) return `u.firstname LIKE :wordLike${i} COLLATE utf8mb4_unicode_ci`;
-        replacements[`wordIds${i}`] = w.ids;
-        return `(u.firstname LIKE :wordLike${i} COLLATE utf8mb4_unicode_ci OR u.id IN (:wordIds${i}))`;
-      });
-      any.push(`(${all.join(" AND ")})`);
-    }
-    where.push(`(${any.join(" OR ")})`);
+    const words = f.search_words || [{ word: f.search, ids: f.search_ids }];
+    const found = wordGroups(words.map(({ word, ids }) => ({ text: word, people: ids })), customerMatches);
+    if (found.sql) where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   return { where: where.join(" AND "), replacements };
 };

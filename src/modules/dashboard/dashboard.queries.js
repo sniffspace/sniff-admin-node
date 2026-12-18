@@ -302,7 +302,7 @@ queries.recentBookings = async ({ from, to, stateSpellings }) => select(
 function mapSearch(search) {
   const found = wordGroups(searchWords(search).map((text) => ({ text })), (w) => [
     ...['s.name', 's.suburb', 's.state', 's.postcode'].map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
-    `s.space_id LIKE ${w.like}`]);
+    `s.space_id LIKE ${w.like}`, ...(w.num ? [`CAST(s.id AS CHAR) LIKE ${w.like}`] : [])]);
   return { sql: found.sql ? ` AND ${found.sql}` : '', replacements: found.replacements };
 }
 

@@ -2,7 +2,7 @@
 // registry joined to one small query, so searching, filtering, sorting and paging happen here in
 // node-admin (never in the browser), the same way for every answer.
 
-const { searchWords } = require("../../helpers/search.helper");
+const { catalogueSearch } = require("../../helpers/search.helper");
 
 /** The columns the list may be sorted by ("position" is the registry's own order). */
 const SORTS = Object.freeze(["position", "name", "path", "group", "status", "published_date", "draft_date"]);
@@ -37,13 +37,13 @@ function rowOf(page, position, found) {
  */
 function filterRows(rows, query = {}) {
   /* Owner, 18 Dec 2026: every word must be found, each anywhere in the name, the key or the address. */
-  const words = searchWords(query.search).map((word) => word.toLowerCase());
+  const matches = catalogueSearch(query.search);
   return rows.filter((row) => {
     if (query.group && row.group !== GROUPS[query.group]) return false;
     if (query.status === "draft" && !row.draft) return false;
     if (query.status === "live" && !row.live) return false;
     if (query.status === "original" && (row.live || row.draft)) return false;
-    if (!words.every((word) => [row.name, row.key, row.path].some((value) => String(value || "").toLowerCase().includes(word)))) return false;
+    if (!matches(row.name, row.key, row.path)) return false;
     return true;
   });
 }
