@@ -154,8 +154,8 @@ test("every filter is validated with a plain message and reaches the query uncha
   assert.equal(ok.status, 200);
   const f = calls.find((c) => c.name === "list").filters;
   assert.deepEqual(
-    { ...f, people_ids: f.people_ids },
-    { kinds: ["space", "dog"], status: "hidden", rating_min: 1, rating_max: 2.5, created_from: "2026-01-01", created_to_exclusive: "2026-02-01", space_id: 565, host_id: 501, guest_id: 700, booking: "500290", anonymous: "1", has_text: "0", search: "Evans", people_ids: [700] },
+    f,
+    { kinds: ["space", "dog"], status: "hidden", rating_min: 1, rating_max: 2.5, created_from: "2026-01-01", created_to_exclusive: "2026-02-01", space_id: 565, host_id: 501, guest_id: 700, booking: "500290", anonymous: "1", has_text: "0", search: "Evans", words: [{ text: "Evans", people: [700] }] },
   );
   for (const [qs, message] of [
     ["kind=cat", "Kind must be one of space, guest, dog."],
@@ -183,7 +183,7 @@ test("the filters become exactly this SQL (bound values, never text in the query
   assert.match(w.sql, /r\.status = '1'/);
   assert.match(w.sql, /\(\(r\.review_type = 1 AND r\.space_dog_id = :spaceId\) OR \(r\.review_type IN \(0, 2\) AND b\.space_id = :spaceId\)\)/, "a space's reviews both ways");
   assert.equal(w.params.bookingRow, 500290);
-  assert.equal(w.params.like, "%50\\%\\_x%", "% and _ are searched for, not wildcards");
+  assert.equal(w.params.like0, "%50\\%\\_x%", "% and _ are searched for, not wildcards (one word, matched anywhere)");
   assert.equal(w.sql.includes("500290"), false);
   assert.equal(buildWhere({ booking: "SS-12" }).params.bookingRow, -1, "a code never matches a row id by accident");
 });

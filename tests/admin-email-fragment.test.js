@@ -51,7 +51,8 @@ test('the host picker combines private ID matches, customer roles and active spa
     calls.push(sql);
     assert.doesNotMatch(sql, /u\.access_level/);
     assert.match(sql, /EXISTS \(SELECT 1 FROM dtm_spaces/);
-    assert.deepEqual(replacements.identity_ids, [57]);
+    assert.match(sql, /u\.id IN \(:people0\)/);
+    assert.deepEqual(replacements.people0, [57]);
     assert.deepEqual(replacements.customerRolls, [4]);
     assert.equal(replacements.offset, 25);
     return sql.includes('COUNT(*)') ? [[{ total: 26 }]] : [[{ id: 57, firstname: 'Test', lastname: 'H***', email: 'u***@example.test' }]];

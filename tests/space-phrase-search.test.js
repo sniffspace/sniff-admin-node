@@ -3,14 +3,16 @@ const assert = require('node:assert/strict');
 const { buildWhere } = require('../src/modules/spaces/spaces.queries');
 const { searchField } = require('../src/helpers/pagination.helper');
 
-test('a mixed-case space phrase binds once across eight fields, with numeric identifiers kept separate', () => {
+// Owner, 18 Dec 2026: every word is searched on its own (each must be found) - no longer one phrase.
+test('a mixed-case space search binds each word once across eight fields, with numeric identifiers kept separate', () => {
   for (const text of ['Ubed Space', '%UBED SPACE%', 'ubed   space']) {
     const { where, replacements } = buildWhere({ search: searchField.validate(text).value });
-    assert.equal(replacements.phrase.toLowerCase(), '%ubed space%');
-    assert.equal((where.match(/LIKE :phrase COLLATE utf8mb4_unicode_ci/g) || []).length, 8);
-    assert.doesNotMatch(where, /Ubed|:like1/i);
+    assert.deepEqual([replacements.like0.toLowerCase(), replacements.like1.toLowerCase()], ['%ubed%', '%space%']);
+    assert.equal((where.match(/LIKE :like0 COLLATE utf8mb4_unicode_ci/g) || []).length, 8);
+    assert.equal((where.match(/LIKE :like1 COLLATE utf8mb4_unicode_ci/g) || []).length, 8);
+    assert.doesNotMatch(where, /Ubed|:num/i, 'the typed text is bound, never in the SQL; words are not ids');
   }
-  assert.equal(buildWhere({ search: '50%_off' }).replacements.phrase, '%50\\%\\_off%');
+  assert.equal(buildWhere({ search: '50%_off' }).replacements.like0, '%50\\%\\_off%');
 });
  
 test('filtered pagination counts only when needed and recovers a page past the end', async () => {

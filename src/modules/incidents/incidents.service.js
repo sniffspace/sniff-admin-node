@@ -2,6 +2,7 @@ const { sequelize } = require("../../bootstrap/database");
 const { ok, fail } = require("../finance/finance.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { addDays } = require("../dashboard/dashboard.helper");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 
 const statuses = ["new","reviewed","closed"];
 const sorts = {id:"r.id", reference:"r.reference", status:"r.status", booking_number:"r.booking_number", space_name:"r.space_name", incident_date:"r.incident_date", created_date:"r.created_date"};
@@ -13,7 +14,11 @@ const query = async (sql,replacements,transaction) => (await sequelize.query(sql
 function filters(q) {
   const terms=[], values={};
   if(q.status){terms.push("r.status = :status");values.status=q.status;}
-  if(q.search){terms.push("(r.reference LIKE :term COLLATE utf8mb4_unicode_ci OR r.booking_number LIKE :term OR r.space_name LIKE :term COLLATE utf8mb4_unicode_ci OR r.guest_full_name LIKE :term COLLATE utf8mb4_unicode_ci OR r.guest_email LIKE :term COLLATE utf8mb4_unicode_ci)");values.term="%"+q.search.replace(/[\\%_]/g,c=>"\\"+c)+"%";}
+  /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any field (OR); a number is also the id. */
+  const found=wordGroups(searchWords(q.search).map((text)=>({text})),(w)=>[
+    `r.reference LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,`r.booking_number LIKE ${w.like}`,`r.space_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
+    `r.guest_full_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,`r.guest_email LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,...(w.num?[`r.id = ${w.num}`]:[])]);
+  if(found.sql){terms.push(found.sql);Object.assign(values,found.replacements);}
   if(q.sent_from){terms.push("r.created_date >= :start");values.start=q.sent_from+" 00:00:00";}
   if(q.sent_to){terms.push("r.created_date < :end");values.end=addDays(q.sent_to,1)+" 00:00:00";}
   if(q.booking_number){terms.push("r.booking_number = :number AND r.space_id = :space");values.number=q.booking_number;values.space=q.space_id;}
@@ -105,4 +110,4 @@ async function exportCsv(q,admin) {
   await log(null,admin,"EXPORT","Incident reports exported",{count:reports.length});
   return ok("Report export","report_export",lines.map(line=>line.map(cell).join(",")).join("\r\n"));
 }
-module.exports={statuses,sorts,list,detail,changeStatus,exportCsv,log,query,bookingLink};
+module.exports={statuses,sorts,filters,list,detail,changeStatus,exportCsv,log,query,bookingLink};

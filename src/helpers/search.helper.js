@@ -94,4 +94,51 @@ function isNumber(word) {
   return /^\d{1,10}$/.test(String(word));
 }
 
-module.exports = { containsPattern, spacePhraseSql, finishSearchPage, MAX_WORDS, cleanSearch, searchWords, escapeLike, anywhere, isNumber };
+/**
+ * Splits a cleaned search into its words and finds, word by word, the people whose real surname, email or mobile
+ * matches (owner, 18 Dec 2026: every word must be found, in any field). A number shorter than six digits is only a
+ * code or an id, and a one-letter word names nobody, so neither asks the identity index.
+ *
+ * @param {string} search - The cleaned search text.
+ * @param {(text: string) => Promise<{ok: boolean, ids?: number[]}>} findPeople - The identity index lookup.
+ * @returns {Promise<{words: Array<{text: string, people?: number[]}>, unavailable: boolean}>} The words, and whether
+ *   the index could not answer for a word that is not a number.
+ */
+async function wordsWithPeople(search, findPeople) {
+  let unavailable = false;
+  const words = await Promise.all(searchWords(search).map(async (text) => {
+    const number = isNumber(text);
+    if (number ? text.length < 6 : text.length < 2) return { text };
+    const found = await findPeople(text);
+    if (found.ok) return { text, people: found.ids };
+    if (!number) unavailable = true;
+    return { text };
+  }));
+  return { words, unavailable };
+}
+
+/**
+ * Builds the WHERE part of a list search: one group per word, every group required (AND); inside a group the word
+ * may match any of the fields the list searches (OR). Each word binds :like<i> (the word anywhere), a number word
+ * also :num<i> (an exact id), and a word with people :people<i>.
+ *
+ * @param {Array<{text: string, people?: number[]}>} words - The words, as wordsWithPeople returns them.
+ * @param {(word: {text: string, like: string, num: string|null, people: string|null}) => string[]} partsFor - The
+ *   field conditions for one word, using the placeholders it is given.
+ * @returns {{sql: string, replacements: object}} The condition ("" when there are no words) and its values.
+ */
+function wordGroups(words, partsFor) {
+  const replacements = {};
+  const groups = words.map((word, i) => {
+    replacements[`like${i}`] = anywhere(word.text);
+    const number = isNumber(word.text);
+    if (number) replacements[`num${i}`] = Number(word.text);
+    const people = word.people && word.people.length ? word.people : null;
+    if (people) replacements[`people${i}`] = people;
+    const parts = partsFor({ text: word.text, like: `:like${i}`, num: number ? `:num${i}` : null, people: people ? `:people${i}` : null });
+    return `(${parts.join(" OR ")})`;
+  });
+  return { sql: groups.length ? `(${groups.join(" AND ")})` : "", replacements };
+}
+
+module.exports = { containsPattern, spacePhraseSql, finishSearchPage, MAX_WORDS, cleanSearch, searchWords, escapeLike, anywhere, isNumber, wordsWithPeople, wordGroups };

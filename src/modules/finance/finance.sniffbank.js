@@ -27,7 +27,8 @@ const { identity } = require("../../services/identity.service");
 const gateway = require("../../services/gateway.service");
 const { addDays } = require("../dashboard/dashboard.helper");
 const { ledgerKey } = require("../bookings/bookings.helper");
-const { ok, fail, hint, cents, dollars, insertIdOf, Refused, isoOf, dayOf, escapeLike, CREDIT_SNIFFSPACE, creditForBooking } = require("./finance.helper");
+const { ok, fail, hint, cents, dollars, insertIdOf, Refused, isoOf, dayOf, CREDIT_SNIFFSPACE, creditForBooking } = require("./finance.helper");
+const { cleanSearch, wordsWithPeople, wordGroups } = require("../../helpers/search.helper");
 
 /* Live's own words (read from live's wallet history 2026-10-25). */
 const TRANSFERS = Object.freeze({
@@ -70,19 +71,15 @@ const BALANCES = Object.freeze({ positive: "t.balance > 0", zero: "t.balance = 0
 /* Each guest's newest row carries their balance (the (userid, id) index answers MAX(id) per guest). */
 const NEWEST = `(SELECT userid, MAX(id) AS id, COUNT(*) AS n FROM dtm_dog_transaction GROUP BY userid) x JOIN dtm_dog_transaction t ON t.id = x.id LEFT JOIN dtm_user u ON u.id = x.userid`;
 
+/** The guests' search: every word must be found; a number word is the guest's id, other words a first name or a
+ *  real surname, email or mobile (owner, 18 Dec 2026). */
 const searchWhere = async (search, column) => {
-  if (!search) return { sql: "", replacements: {}, notice: null };
-  const s = search.trim();
-  if (/^\d{1,10}$/.test(s)) return { sql: ` AND ${column} = :num`, replacements: { num: Number(s) }, notice: null };
-  const any = ["u.firstname LIKE :like COLLATE utf8mb4_unicode_ci"];
-  const replacements = { like: `%${escapeLike(s)}%` };
-  let notice = null;
-  const found = await identity.search(s, { names: true });
-  if (found.ok && found.ids.length) {
-    any.push(`${column} IN (:people)`);
-    replacements.people = found.ids;
-  } else if (!found.ok) notice = "Search by email, mobile or surname is not available right now.";
-  return { sql: ` AND (${any.join(" OR ")})`, replacements, notice };
+  const { words, unavailable } = await wordsWithPeople(cleanSearch(search), (text) => identity.search(text, { names: true }));
+  const found = wordGroups(words, (w) => [
+    ...(w.num ? [`${column} = ${w.num}`] : [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`]),
+    ...(w.people ? [`${column} IN (${w.people})`] : []),
+  ]);
+  return { sql: found.sql ? ` AND ${found.sql}` : "", replacements: found.replacements, notice: unavailable ? "Search by email, mobile or surname is not available right now." : null };
 };
 
 const guests = async (q, paging, revealed = false) => {
@@ -132,23 +129,20 @@ const movementWhere = async (q) => {
     replacements.createdTo = dayStartUtc(addDays(q.created_to, 1));
   }
   let notice = null;
-  if (q.search) {
-    const s = q.search.trim();
-    const any = ["t.description LIKE :like COLLATE utf8mb4_unicode_ci"];
-    replacements.like = `%${escapeLike(s)}%`;
-    if (/^\d{1,10}$/.test(s)) {
-      any.push("t.booking_id = :num", "t.userid = :num", "t.id = :num");
-      replacements.num = Number(s);
-    } else {
-      any.push("t.userid IN (SELECT u2.id FROM dtm_user u2 WHERE u2.firstname LIKE :like COLLATE utf8mb4_unicode_ci)");
-      const found = await identity.search(s, { names: true });
-      if (found.ok && found.ids.length) {
-        any.push("t.userid IN (:people)");
-        replacements.people = found.ids;
-      } else if (!found.ok) notice = "Search by email, mobile or surname is not available right now.";
-    }
-    where.push(`(${any.join(" OR ")})`);
+  /* Every word must be found (owner, 18 Dec 2026); a number word is the booking, guest or row id exactly. */
+  const { words, unavailable } = await wordsWithPeople(cleanSearch(q.search), (text) => identity.search(text, { names: true }));
+  const found = wordGroups(words, (w) => [
+    `t.description LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
+    ...(w.num
+      ? [`t.booking_id = ${w.num}`, `t.userid = ${w.num}`, `t.id = ${w.num}`]
+      : [`t.userid IN (SELECT u2.id FROM dtm_user u2 WHERE u2.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`]),
+    ...(w.people ? [`t.userid IN (${w.people})`] : []),
+  ]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
+  if (unavailable) notice = "Search by email, mobile or surname is not available right now.";
   return { sql: where.join(" AND "), replacements, notice };
 };
 
@@ -390,4 +384,4 @@ const exportGuests = async (q, actor, revealed = false) => {
   return ok("Export", "sniffbank_export", { csv: out, file: `sniffspace-sniffbank-${new Date().toISOString().slice(0, 10)}.csv` });
 };
 
-module.exports = { guests, movements, guest, credit, transfer, feePreview, exportGuests, TRANSFERS, FEE_DESCRIPTION, CREDIT_SNIFFSPACE, creditForBooking, GUEST_SORTS, MOVEMENT_SORTS, BALANCES };
+module.exports = { guests, movements, guest, credit, transfer, feePreview, exportGuests, searchWhere, movementWhere, TRANSFERS, FEE_DESCRIPTION, CREDIT_SNIFFSPACE, creditForBooking, GUEST_SORTS, MOVEMENT_SORTS, BALANCES };

@@ -14,7 +14,8 @@ const { utcNow, siteDayOf } = require("../../helpers/clock.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
-const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, siteWallIso, escapeLike } = require("./finance.helper");
+const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, siteWallIso } = require("./finance.helper");
+const { cleanSearch, wordsWithPeople, anywhere, isNumber } = require("../../helpers/search.helper");
 const invoice = require("./invoice/invoice.file");
 const mail = require("./finance.payout-mail");
 
@@ -178,6 +179,31 @@ const sortRows = (rows, sort, order) => {
  * Every host with something for the month: to pay (unpaid rows) or paid (rows marked paid).
  * Hosts per month are few (live: 30-60), so they are summed in one pass and sorted here.
  */
+/**
+ * Keeps the hosts that every word of the search matches (owner, 18 Dec 2026). A number word is the host's id or
+ * account number exactly; any other word is found anywhere in the first name, or in the real surname, email or
+ * mobile through the identity index.
+ *
+ * @param {number[]} hostIds - The hosts of the month, in their order.
+ * @param {string} search - The text typed.
+ * @returns {Promise<{ids: number[], notice: string|null}>} The hosts kept, in the same order, and the notice when
+ *   the identity index could not answer.
+ */
+const hostsMatching = async (hostIds, search) => {
+  const { words, unavailable } = await wordsWithPeople(cleanSearch(search), (text) => identity.search(text, { names: true }));
+  let kept = hostIds;
+  for (const word of words) {
+    if (!kept.length) break;
+    const match = new Set((word.people || []).map(Number));
+    const [hits] = isNumber(word.text)
+      ? await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND (id = :num OR accountid = :num)`, { replacements: { ids: kept, num: Number(word.text) } })
+      : await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND firstname LIKE :like COLLATE utf8mb4_unicode_ci`, { replacements: { ids: kept, like: anywhere(word.text) } });
+    hits.forEach((h) => match.add(Number(h.id)));
+    kept = kept.filter((id) => match.has(id));
+  }
+  return { ids: kept, notice: unavailable ? "Search by email, mobile or surname is not available right now." : null };
+};
+
 const list = async (q, paging, revealed = false) => {
   const win = monthWindow(q.month, q.year);
   const state = q.state === "paid" ? "paid" : "to_pay";
@@ -191,19 +217,9 @@ const list = async (q, paging, revealed = false) => {
   let hostIds = chosen.map((r) => Number(r.userid));
   let notice = null;
   if (q.search) {
-    const s = q.search.trim();
-    const match = new Set();
-    if (/^\d{1,10}$/.test(s)) {
-      const [hits] = await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND (id = :num OR accountid = :num)`, { replacements: { ids: hostIds.length ? hostIds : [0], num: Number(s) } });
-      hits.forEach((h) => match.add(Number(h.id)));
-    } else {
-      const [hits] = await sequelize.query(`SELECT ${hint()} id FROM dtm_user WHERE id IN (:ids) AND firstname LIKE :like COLLATE utf8mb4_unicode_ci`, { replacements: { ids: hostIds.length ? hostIds : [0], like: `%${escapeLike(s)}%` } });
-      hits.forEach((h) => match.add(Number(h.id)));
-      const found = await identity.search(s, { names: true });
-      if (found.ok) found.ids.forEach((id) => match.add(Number(id)));
-      else notice = "Search by email, mobile or surname is not available right now.";
-    }
-    hostIds = hostIds.filter((id) => match.has(id));
+    const found = await hostsMatching(hostIds, q.search);
+    hostIds = found.ids;
+    notice = found.notice;
   }
   const info = await hostsInfo(hostIds, revealed);
   const files = await Promise.all(hostIds.map((id) => invoice.fileState(id, win.month, win.year)));
@@ -506,4 +522,4 @@ const exportCsv = async (q, actor, canSeeBank) => {
   return ok("Export", "payouts_export", { csv: out, file: `sniffspace-host-payouts-${q.year}-${String(q.month).padStart(2, "0")}-${q.state === "paid" ? "paid" : "to-pay"}.csv` });
 };
 
-module.exports = { list, detail, bank, markPaid, markPaidMany, remakeInvoice, invoiceFile, exportCsv, SORTS, paidStatus, sortRows, PAYOUT_DESCRIPTION, settle, IN_MONTH, BOOKING_ROW };
+module.exports = { list, detail, hostsMatching, bank, markPaid, markPaidMany, remakeInvoice, invoiceFile, exportCsv, SORTS, paidStatus, sortRows, PAYOUT_DESCRIPTION, settle, IN_MONTH, BOOKING_ROW };

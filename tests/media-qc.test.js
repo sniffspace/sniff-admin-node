@@ -96,8 +96,8 @@ test("rights: signed out 401; no right 403; media.view reads but cannot change; 
 test("the list: search and status reach the query bound, the rows carry the app's own file addresses", async () => {
   const res = await (await as(1)).get("/api/media?search=sun%25day&status=enabled&sort=publish_date&order=asc&page=2&per_page=10");
   const rows = sqls.find((s) => s.sql.includes("ORDER BY"));
-  assert.match(rows.sql, /FROM dtm_newsroom WHERE name LIKE :like AND status = '1' ORDER BY publishdate ASC, id DESC LIMIT :limit OFFSET :offset$/);
-  assert.equal(rows.replacements.like, "%sun\\%day%");
+  assert.match(rows.sql, /FROM dtm_newsroom WHERE \(\(name LIKE :like0\)\) AND status = '1' ORDER BY publishdate ASC, id DESC LIMIT :limit OFFSET :offset$/);
+  assert.equal(rows.replacements.like0, "%sun\\%day%", "one word, matched anywhere (owner, 18 Dec 2026)");
   assert.equal(rows.replacements.offset, 10);
   assert.equal(res.body.data.total, 31);
   assert.equal(res.body.data.total_pages, 4);

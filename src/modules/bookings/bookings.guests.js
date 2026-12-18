@@ -9,6 +9,7 @@ const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
 const { prepare } = require("./bookings.queries");
 const { identity } = require("../../services/identity.service");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 
 const SORTS = Object.freeze({ total_bookings: "total_booking", firstname: "firstname", joined: "created_date" });
@@ -68,16 +69,19 @@ async function list(filters, paging, revealed = false) {
     replacements.deleted = deleted;
   }
 
-  const search = String(filters.search || "").trim();
-  let match = "";
-  if (search) {
-    replacements.like = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    match = "u.firstname LIKE :like";
-    /* A number is found anywhere inside the customer ID and the account number (owner, 30 Nov
-       2026: typing 1320 must find 990001320), the same "contains" match as the name. */
-    if (/^\d{1,20}$/.test(search)) match += " OR CAST(u.id AS CHAR) LIKE :like OR CAST(u.accountid AS CHAR) LIKE :like";
-    match = `(${match})`;
-  }
+  /* Every word must be found (owner, 18 Dec 2026), each anywhere in the first name; a number is also found
+     anywhere inside the customer ID and the account number (owner, 30 Nov 2026: typing 1320 must find 990001320),
+     the same "contains" match as the name. */
+  const found = wordGroups(searchWords(filters.search).map((text) => ({ text })), (w) => [
+    `u.firstname LIKE ${w.like}`,
+    ...(/^\d{1,20}$/.test(w.text) ? [`CAST(u.id AS CHAR) LIKE ${w.like}`, `CAST(u.accountid AS CHAR) LIKE ${w.like}`] : []),
+  ]);
+  /* The search condition, empty when nothing was typed. */
+  const search = found.sql;
+  const match = found.sql;
+  Object.assign(replacements, found.replacements);
+  /* wordGroups binds :num<i> for its own use; this list matches numbers "anywhere" instead, so it is not sent. */
+  for (const key of Object.keys(replacements)) if (/^num\d+$/.test(key)) delete replacements[key];
 
   const dir = paging.order === "asc" ? "ASC" : "DESC";
   const column = SORTS[paging.sort] || SORTS.total_bookings;

@@ -6,6 +6,7 @@
 // is plain SQL on indexed columns where one exists; the review table is small
 // (7.7k rows live) so a text search scans it with a time limit.
 const { sequelize } = require("../../bootstrap/database");
+const { anywhere, isNumber, searchWords } = require("../../helpers/search.helper");
 
 const KINDS = Object.freeze({ space: 1, guest: 2, dog: 0 });
 const KIND_OF_TYPE = Object.freeze({ 1: "space", 2: "guest", 0: "dog" });
@@ -73,17 +74,28 @@ const buildWhere = (f) => {
   if (f.anonymous === "0") where.push("(r.display_anonymous = '0' OR r.display_anonymous IS NULL)");
   if (f.has_text === "1") where.push("TRIM(COALESCE(r.review_text, '')) <> ''");
   if (f.has_text === "0") where.push("TRIM(COALESCE(r.review_text, '')) = ''");
-  if (f.search) {
-    const parts = ["r.review_text LIKE :like COLLATE utf8mb4_unicode_ci", "r.id = :searchId", "b.booking_id = :search"];
-    params.like = `%${f.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    params.search = f.search;
-    params.searchId = /^\d+$/.test(f.search) ? Number(f.search) : -1;
-    if (f.people_ids && f.people_ids.length) {
-      parts.push(`r.user_id IN (:peopleIds)`, `${GUEST_OF} IN (:peopleIds)`, `${HOST_OF} IN (:peopleIds)`);
-      params.peopleIds = f.people_ids;
-    }
-    parts.push(`EXISTS (SELECT 1 FROM dtm_spaces sx WHERE sx.id = ${SPACE_OF} AND sx.name LIKE :like COLLATE utf8mb4_unicode_ci)`);
-    where.push(`(${parts.join(" OR ")})`);
+  /* Owner, 18 Dec 2026: every word typed must be found (AND), each in any field (OR), anywhere inside the review
+     text, the space name or the booking code ("96B" finds 50096B); a number word is also the review id exactly. */
+  const words = Array.isArray(f.words) ? f.words : searchWords(f.search).map((text) => ({ text }));
+  if (words.length) {
+    const groups = words.map((word, i) => {
+      params[`like${i}`] = anywhere(word.text);
+      const parts = [
+        `r.review_text LIKE :like${i} COLLATE utf8mb4_unicode_ci`,
+        `b.booking_id LIKE :like${i}`,
+        `EXISTS (SELECT 1 FROM dtm_spaces sx WHERE sx.id = ${SPACE_OF} AND sx.name LIKE :like${i} COLLATE utf8mb4_unicode_ci)`,
+      ];
+      if (isNumber(word.text)) {
+        parts.push(`r.id = :num${i}`);
+        params[`num${i}`] = Number(word.text);
+      }
+      if (word.people && word.people.length) {
+        parts.push(`r.user_id IN (:people${i})`, `${GUEST_OF} IN (:people${i})`, `${HOST_OF} IN (:people${i})`);
+        params[`people${i}`] = word.people;
+      }
+      return `(${parts.join(" OR ")})`;
+    });
+    where.push(`(${groups.join(" AND ")})`);
   }
   return { sql: where.join(" AND "), params };
 };

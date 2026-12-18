@@ -26,7 +26,7 @@
 // Dates are calendar days: "today" is the site's day (Sydney); booking_date is the visit's own day.
 const { sequelize } = require("../../bootstrap/database");
 const { positiveInt } = require("../../config/env");
-const { containsPattern } = require('../../helpers/search.helper');
+const { searchWords, wordGroups } = require('../../helpers/search.helper');
 const { customerRollIds, customerSql, notDeletedSql } = require("../../helpers/customer-rule.helper");
 const { monthWindow } = require('../finance/finance.helper');
 const ssBank = require('../finance/finance.ss-bank');
@@ -293,13 +293,17 @@ queries.recentBookings = async ({ from, to, stateSpellings }) => select(
     ORDER BY b.booking_created_dt DESC, b.id DESC LIMIT 5`, { from, to, stateSpellings });
 
 /**
- * Matches names, localities, postcodes and public space references with the same bound search value.
+ * Matches names, localities, postcodes and public space references: every word typed must be found, each in any
+ * of them, anywhere inside, in any order (owner, 18 Dec 2026).
  *
- * @param {string} search - The trimmed search text.
- * @returns {string} The optional SQL predicate.
+ * @param {string} search - The search text.
+ * @returns {{sql: string, replacements: object}} The optional SQL predicate and its bound words.
  */
 function mapSearch(search) {
-  return search ? ' AND (s.name LIKE :search OR s.suburb LIKE :search OR s.state LIKE :search OR s.postcode LIKE :search OR s.space_id LIKE :search)' : '';
+  const found = wordGroups(searchWords(search).map((text) => ({ text })), (w) => [
+    ...['s.name', 's.suburb', 's.state', 's.postcode'].map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
+    `s.space_id LIKE ${w.like}`]);
+  return { sql: found.sql ? ` AND ${found.sql}` : '', replacements: found.replacements };
 }
 
 /**
@@ -308,11 +312,14 @@ function mapSearch(search) {
  * @param {object} options - The selected state spellings and optional search text.
  * @returns {Promise<object[]>} One row per space, including spaces without a location.
  */
-queries.mapSites = async ({ stateSpellings, search }) => select(
-  `SELECT s.id AS site_id, s.name, s.suburb, s.state, s.postcode, s.latitude, s.longitude, 1 AS count
-     FROM dtm_spaces s WHERE s.is_deleted IS NULL${stateClause(stateSpellings)}${mapSearch(search)} ORDER BY s.id`,
-  { stateSpellings, search: containsPattern(search || '') },
-);
+queries.mapSites = async ({ stateSpellings, search }) => {
+  const typed = mapSearch(search);
+  return select(
+    `SELECT s.id AS site_id, s.name, s.suburb, s.state, s.postcode, s.latitude, s.longitude, 1 AS count
+       FROM dtm_spaces s WHERE s.is_deleted IS NULL${stateClause(stateSpellings)}${typed.sql} ORDER BY s.id`,
+    { stateSpellings, ...typed.replacements },
+  );
+};
 
 /**
  * Counts and pages listings in the selected state, search and location.
@@ -321,11 +328,12 @@ queries.mapSites = async ({ stateSpellings, search }) => select(
  * @returns {Promise<object>} The exact total, effective page and its records.
  */
 queries.mapRecords = async ({ stateSpellings, ids, unlocated, search, revealed, page, perPage }) => {
-  const params = { stateSpellings, ids, search: containsPattern(search || '') };
+  const typed = mapSearch(search);
+  const params = { stateSpellings, ids, ...typed.replacements };
   const where = ['s.is_deleted IS NULL'];
   if (ids) where.push('s.id IN (:ids)');
   if (unlocated) where.push('(s.latitude IS NULL OR s.longitude IS NULL OR s.latitude=0 OR s.longitude=0 OR ABS(s.latitude)>90 OR ABS(s.longitude)>180)');
-  const filtered = ' FROM dtm_spaces s WHERE ' + where.join(' AND ') + stateClause(stateSpellings) + mapSearch(search);
+  const filtered = ' FROM dtm_spaces s WHERE ' + where.join(' AND ') + stateClause(stateSpellings) + typed.sql;
   const [{ total }] = await select('SELECT COUNT(*) AS total' + filtered, params);
   const effective = Math.min(page, Math.max(1, Math.ceil(Number(total) / perPage)));
   if (!Number(total)) return { rows: [], total: 0, page: effective };

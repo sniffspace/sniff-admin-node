@@ -399,8 +399,9 @@ test("P2.1f: the list is the kind asked for, in the library by default, by name 
 
 test("P2.1f: a list search is bound and literal: % and _ are not wildcards", () => {
   const built = library.listQuery("saved_section", { search: "50%_off" }, { sort: "name", order: "asc", perPage: 20, offset: 0 });
-  assert.match(built.sql, /AND \(p\.name LIKE :search OR p\.entry_key LIKE :search\) ORDER/);
-  assert.equal(built.replacements.search, "%50\\%\\_off%");
+  /* Owner, 18 Dec 2026: each word is its own group (here one word), every group required. */
+  assert.match(built.sql, /AND \(\(p\.name LIKE :like0 OR p\.entry_key LIKE :like0\)\) ORDER/);
+  assert.equal(built.replacements.like0, "%50\\%\\_off%");
   assert.doesNotMatch(built.sql, /50%/);
 });
 

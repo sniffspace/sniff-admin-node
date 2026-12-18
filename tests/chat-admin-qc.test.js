@@ -98,7 +98,9 @@ test('guest and host selector options search only chat participants and remain m
     const result = await chat.participantOptions('guests', { search: 'Real', page: 1 }, false);
     assert.equal(result.rows[0].label, 'Kim K***');
     assert.match(calls[0].sql, /m\.dog_owner_id = u\.id/);
-    assert.deepEqual(calls[0].options.replacements.identity_ids, [44]);
+    // Owner, 18 Dec 2026: each word carries the people the sign-in index found for it.
+    assert.deepEqual(calls[0].options.replacements.people0, [44]);
+    assert.match(calls[0].sql, /u\.id IN \(:people0\)/);
     calls.length = 0;
     await chat.participantOptions('hosts', { ids: '44', page: 1 }, false);
     assert.match(calls[0].sql, /m\.space_owner_id = u\.id/);

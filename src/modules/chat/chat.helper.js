@@ -11,6 +11,7 @@ const log = require('../../helpers/log.helper');
 const ok = (message, type, data) => ({ status: '1', code: 200, message, type, data });
 const fail = (code, type, message) => ({ status: '0', code, type, message });
 const select = async (sql, replacements = {}, transaction) => (await sequelize.query(sql, { replacements, ...(transaction ? { transaction } : {}) }))[0];
+const { searchWords, wordsWithPeople, wordGroups } = require('../../helpers/search.helper');
 const like = (value) => `%${String(value).replace(/[\\%_]/g, '\\$&')}%`;
 const sortColumns = Object.freeze({ id: 'c.id', last_activity: 'last_message_id', started_at: 'c.started_at', guest_name: 'guest.firstname', host_name: 'host.firstname', message_count: 'message_count', space_name: 'space.name' });
 // An administrator sees the pair as active while either participant still has an active linked thread.
@@ -237,12 +238,13 @@ async function participantOptions(kind, q, revealed = false) {
   let notice = null;
   if (ids.length) { where.push('u.id IN (:ids)'); params.ids = ids; }
   if (q.search && !ids.length) {
-    params.search = like(q.search);
-    const clauses = ['u.firstname LIKE :search COLLATE utf8mb4_unicode_ci', 'CAST(u.id AS CHAR) LIKE :search'];
-    const found = await identity.search(q.search, { names: true });
-    if (found.ok && found.ids.length) { params.identity_ids = found.ids; clauses.push('u.id IN (:identity_ids)'); }
-    if (!found.ok) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
-    where.push(`(${clauses.join(' OR ')})`);
+    /* Owner, 18 Dec 2026: every word must be found, each in the first name, inside the customer number (as the chat
+       list does) or, through the sign-in index, in the real surname, email or mobile. */
+    const { words, unavailable } = await wordsWithPeople(q.search, (text) => identity.search(text, { names: true }));
+    const found = wordGroups(words, (w) => [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`, `CAST(u.id AS CHAR) LIKE ${w.like}`,
+      ...(w.people ? [`u.id IN (${w.people})`] : [])]);
+    if (found.sql) { where.push(found.sql); Object.assign(params, found.replacements); }
+    if (unavailable) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
   }
   const condition = where.join(' AND ');
   const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total FROM dtm_user u WHERE ${condition}`, { replacements: params });
@@ -263,8 +265,11 @@ async function spaceOptions(q) {
   const where = ['EXISTS (SELECT 1 FROM dtm_chat_master m WHERE m.space_id = s.id)'];
   if (ids.length) { where.push('s.id IN (:ids)'); params.ids = ids; }
   if (q.search && !ids.length) {
-    params.search = like(q.search);
-    where.push('(s.name LIKE :search COLLATE utf8mb4_unicode_ci OR s.suburb LIKE :search COLLATE utf8mb4_unicode_ci OR s.state LIKE :search COLLATE utf8mb4_unicode_ci OR s.postcode LIKE :search COLLATE utf8mb4_unicode_ci OR CAST(s.id AS CHAR) LIKE :search OR CAST(s.space_id AS CHAR) LIKE :search)');
+    // Every word must be found in the space's name, suburb, state or postcode, or inside its id or number.
+    const found = wordGroups(searchWords(q.search).map((text) => ({ text })), (w) => [
+      ...['s.name', 's.suburb', 's.state', 's.postcode'].map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
+      `CAST(s.id AS CHAR) LIKE ${w.like}`, `CAST(s.space_id AS CHAR) LIKE ${w.like}`]);
+    if (found.sql) { where.push(found.sql); Object.assign(params, found.replacements); }
   }
   const condition = where.join(' AND ');
   const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total FROM dtm_spaces s WHERE ${condition}`, { replacements: params });
@@ -285,8 +290,10 @@ async function bookingOptions(q) {
   const where = [`EXISTS (SELECT 1 FROM dtm_chat_master m WHERE ${bookingMatch})`];
   if (ids.length) { where.push('b.id IN (:ids)'); params.ids = ids; }
   if (q.search && !ids.length) {
-    params.search = like(q.search);
-    where.push('(b.booking_id LIKE :search OR CAST(b.id AS CHAR) LIKE :search OR b.space_name LIKE :search COLLATE utf8mb4_unicode_ci)');
+    // Every word must be found in the booking code, inside the booking's id or in its space name.
+    const found = wordGroups(searchWords(q.search).map((text) => ({ text })), (w) => [`b.booking_id LIKE ${w.like}`,
+      `CAST(b.id AS CHAR) LIKE ${w.like}`, `b.space_name LIKE ${w.like} COLLATE utf8mb4_unicode_ci`]);
+    if (found.sql) { where.push(found.sql); Object.assign(params, found.replacements); }
   }
   const condition = where.join(' AND ');
   const [[count]] = await sequelize.query(`SELECT COUNT(*) AS total FROM dtm_booking b WHERE ${condition}`, { replacements: params });
@@ -346,8 +353,10 @@ async function messages(id, paging) {
   const found = await pair(id, paging.includeSpaceTime !== false);
   if (!found) return fail(404, 'not_found', 'That conversation does not exist.');
   const params = { guest_id: found.guest_id, host_id: found.host_id };
-  const condition = paging.search ? ' AND r.chat_text LIKE :search COLLATE utf8mb4_unicode_ci' : '';
-  if (paging.search) params.search = like(paging.search);
+  // Every word must be in the message, in any order (owner, 18 Dec 2026).
+  const typed = wordGroups(searchWords(paging.search).map((text) => ({ text })), (w) => [`r.chat_text LIKE ${w.like} COLLATE utf8mb4_unicode_ci`]);
+  const condition = typed.sql ? ` AND ${typed.sql}` : '';
+  Object.assign(params, typed.replacements);
   const limit = paging.limit || paging.perPage || 50;
   const cursor = paging.beforeId ? ' AND r.id < :before_id' : '';
   const rows = await select(`SELECT ${messageFields} ${messageFrom}${condition}${cursor} ORDER BY r.id DESC LIMIT :fetch_limit`,

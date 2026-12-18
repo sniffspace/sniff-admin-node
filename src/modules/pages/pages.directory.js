@@ -1,4 +1,5 @@
 const { sequelize } = require("../../bootstrap/database");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const { PAGES } = require("./pages.registry");
 const { GROUPS } = require("./pages.list");
 
@@ -22,10 +23,9 @@ async function directory(query,paging) {
     return `SELECT :k${index} AS screen_key, :n${index} AS page_name, :a${index} AS page_path, :g${index} AS page_group, ${index} AS position`;
   }).join(" UNION ALL ");
   const clauses = [];
-  if(query.search){
-    replacements.search = "%"+query.search.replace(/[!%_]/g,"!$&")+"%";
-    clauses.push("(page_name LIKE :search ESCAPE '!' OR page_path LIKE :search ESCAPE '!' OR screen_key LIKE :search ESCAPE '!')");
-  }
+  /* Owner, 18 Dec 2026: every word must be found, each anywhere in the name, the address or the screen key. */
+  const typed=wordGroups(searchWords(query.search).map((text)=>({text})),(w)=>[`page_name LIKE ${w.like}`,`page_path LIKE ${w.like}`,`screen_key LIKE ${w.like}`]);
+  if(typed.sql){Object.assign(replacements,typed.replacements);clauses.push(typed.sql);}
   if(query.group){replacements.group=GROUPS[query.group];clauses.push("page_group = :group");}
   if(query.status)clauses.push({original:"draft_id IS NULL AND live_version = 0 AND editor = 'native'",live:"main_state = 'published' AND live_version > 0",draft:"draft_id IS NOT NULL OR (editor = 'blocks' AND live_version = 0)"}[query.status]);
   const where=clauses.length?" WHERE "+clauses.map(c=>"("+c+")").join(" AND "):"";

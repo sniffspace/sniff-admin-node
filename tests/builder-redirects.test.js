@@ -456,9 +456,9 @@ test("P2.1e: every column sorts on the server, both ways, ending on the id; a ta
 
 test("P2.1e: filters combine, and a search is bound and literal: % and _ are not wildcards", () => {
   const built = redirects.listQuery({ state: "active", status_code: 302, created_from: "imported", search: "50%_off" }, { sort: "id", order: "desc", perPage: 25, offset: 0 });
-  assert.match(built.sql, / WHERE r\.deleted_date IS NULL AND r\.status_code = :status AND r\.created_from = :madeBy AND \(r\.from_path LIKE :search OR r\.to_path LIKE :search OR p\.name LIKE :search OR p\.slug LIKE :search\) ORDER BY /);
-  assert.equal(built.countSql, `${SQL.LIST_COUNT} WHERE r.deleted_date IS NULL AND r.status_code = :status AND r.created_from = :madeBy AND (r.from_path LIKE :search OR r.to_path LIKE :search OR p.name LIKE :search OR p.slug LIKE :search)`);
-  assert.deepEqual(built.replacements, { status: 302, madeBy: "imported", search: "%50\\%\\_off%", limit: 25, offset: 0 });
+  assert.match(built.sql, / WHERE r\.deleted_date IS NULL AND r\.status_code = :status AND r\.created_from = :madeBy AND \(\(r\.from_path LIKE :like0 OR r\.to_path LIKE :like0 OR p\.name LIKE :like0 OR p\.slug LIKE :like0\)\) ORDER BY /);
+  assert.equal(built.countSql, `${SQL.LIST_COUNT} WHERE r.deleted_date IS NULL AND r.status_code = :status AND r.created_from = :madeBy AND ((r.from_path LIKE :like0 OR r.to_path LIKE :like0 OR p.name LIKE :like0 OR p.slug LIKE :like0))`);
+  assert.deepEqual(built.replacements, { status: 302, madeBy: "imported", like0: "%50\\%\\_off%", limit: 25, offset: 0 });
   assert.equal(built.sql.includes("50%"), false, "the search text is never in the SQL");
   assert.equal(redirects.listQuery({ search: "" }, { sort: "id", order: "asc", perPage: 10, offset: 0 }).sql.includes("LIKE"), false);
 });

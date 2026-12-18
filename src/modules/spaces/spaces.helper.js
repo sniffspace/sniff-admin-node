@@ -7,6 +7,7 @@ const { wallText } = require("../../helpers/db-date.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
 const { queries, STATUS_SQL } = require("./spaces.queries");
 const { identity } = require("../../services/identity.service");
+const { cleanSearch, wordsWithPeople } = require("../../helpers/search.helper");
 const { showsReal, isPending, listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 const log = require("../../helpers/log.helper");
 const { positiveInt } = require("../../config/env");
@@ -114,16 +115,14 @@ const toFilters = async (q, revealed = true) => {
     dogs_min: q.dogs_min,
     rating_min: q.rating_min,
     has_reviews: q.has_reviews,
-    search: q.search ? q.search.trim() : "",
+    search: cleanSearch(q.search),
   };
   let notice = null;
   /* CHANGE-2831 (owner 2026-10-26: "bina uske bhi proper chalna chahiye") - searching by a real email, mobile or
      surname works WITHOUT the access code; only what is SHOWN stays masked until the code (CHANGE-2820). */
-  if (filters.search.length >= 2) {
-    const found = await identity.search(filters.search, { names: true });
-    if (found.ok) filters.host_ids = found.ids;
-    else notice = "Search by the host's email, mobile or surname is not available right now - showing matches by space and host first name only.";
-  }
+  const { words, unavailable } = await wordsWithPeople(filters.search, (text) => identity.search(text, { names: true }));
+  filters.words = words;
+  if (unavailable) notice = "Search by the host's email, mobile or surname is not available right now - showing matches by space and host first name only.";
   return { filters, notice };
 };
 
@@ -293,9 +292,9 @@ const writeExport = async (res, prepared, actor, isClosed) => {
     user: actor.user,
     logType: "Spaces exported",
     description: `Spaces exported to CSV: ${written} of ${total} rows`,
-    newData: { filters: { ...filters, host_ids: filters.host_ids ? filters.host_ids.length : undefined }, rows: written },
+    newData: { filters: { ...filters, words: filters.words ? filters.words.length : undefined }, rows: written },
   });
   return written;
 };
 
-module.exports = { list, getOne, prepareExport, writeExport, statusOf, sizeUnit, dogSizes, shapeRow, STATUS_LABELS, STATUS_KEYS: Object.keys(STATUS_SQL) };
+module.exports = { list, getOne, toFilters, prepareExport, writeExport, statusOf, sizeUnit, dogSizes, shapeRow, STATUS_LABELS, STATUS_KEYS: Object.keys(STATUS_SQL) };

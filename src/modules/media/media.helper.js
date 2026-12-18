@@ -9,6 +9,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const sharp = require("sharp");
 const { sequelize } = require("../../bootstrap/database");
 const { siteNow } = require("../../helpers/clock.helper");
@@ -76,10 +77,11 @@ async function list(q, paging) {
   const where = [];
   const replacements = {};
   const search = text(q.search);
-  if (search) {
-    where.push(/^\d{1,10}$/.test(search) ? "(name LIKE :like OR id = :num)" : "name LIKE :like");
-    replacements.like = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    if (/^\d{1,10}$/.test(search)) replacements.num = Number(search);
+  /* Owner, 18 Dec 2026: every word must be found, each anywhere in the name; a number is also the id. */
+  const found = wordGroups(searchWords(search).map((word) => ({ text: word })), (w) => [`name LIKE ${w.like}`, ...(w.num ? [`id = ${w.num}`] : [])]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   if (q.status === "enabled") where.push("status = '1'");
   if (q.status === "disabled") where.push("status <> '1'");

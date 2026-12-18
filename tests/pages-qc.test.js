@@ -132,8 +132,9 @@ function runSql(text, r) {
   if(text.startsWith("WITH registered AS")){
     const seen=runSql("SELECT m.entry_key AS screen_key,",{entries:PAGES.map(p=>"page:"+p.key)})[0];
     const rows=PAGES.map((page,position)=>({...seen.find(x=>x.screen_key===page.key),screen_key:page.key,page_name:page.name,page_path:page.path,page_group:page.group,editor:"native",position}));
-    const search=(r.search||"").slice(1,-1).replace(/!([!_%])/g,"$1").toLowerCase();
-    const filtered=rows.filter(row=>(!r.group||row.page_group===r.group)&&(!search||[row.screen_key,row.page_name,row.page_path].some(v=>v.toLowerCase().includes(search)))&&
+    // Owner, 18 Dec 2026: every word (:like0, :like1, ...) must be found, each in the key, the name or the address.
+    const words=Object.keys(r).filter(k=>/^like\d+$/.test(k)).map(k=>r[k].slice(1,-1).replace(/\\([\\_%])/g,"$1").toLowerCase());
+    const filtered=rows.filter(row=>(!r.group||row.page_group===r.group)&&words.every(word=>[row.screen_key,row.page_name,row.page_path].some(v=>v.toLowerCase().includes(word)))&&
       (!text.includes("WHERE (draft_id IS NOT NULL")||Boolean(row.draft_id))&&(!text.includes("WHERE (main_state = 'published'")||row.main_state==="published")&&(!text.includes("WHERE (draft_id IS NULL")||(!row.draft_id&&!row.live_version)));
     if(text.includes("SELECT COUNT(*) AS total FROM page_directory"))return [[{total:filtered.length}],[]];
     const match=text.match(/ORDER BY (\w+) IS NULL, \1 (ASC|DESC)/i);const col=match?.[1]||"position";

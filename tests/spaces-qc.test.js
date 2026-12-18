@@ -104,7 +104,7 @@ test("every filter reaches the query in its exact form", async () => {
   assert.equal(f.dogs_min, 3);
   assert.equal(f.rating_min, 4);
   assert.equal(f.has_reviews, "1");
-  assert.deepEqual(f.host_ids, [501, 777], "hosts found by email / surname / mobile");
+  assert.deepEqual(f.words.map((w) => w.people), [[501, 777]], "hosts found by email / surname / mobile");
   assert.equal(calls.find((c) => c.name === "list").paging.sort, "price_cents");
 });
 
@@ -135,24 +135,24 @@ test("buildWhere: deleted never listed; statuses OR-ed; LIKE wildcards escaped; 
   assert.match(w.where, /^s\.is_deleted IS NULL/);
   assert.match(w.where, /s\.isdraft = 0 AND s\.isactive = 1 AND \(EXISTS/);
   assert.match(w.where, / OR \(s\.isdraft = 0 AND s\.isactive = 0\)/);
-  assert.equal(w.replacements.phrase, "%50\\%\\_off%", "wildcards in the phrase are literal");
-  const n = buildWhere({ search: "565", host_ids: [9] });
-  assert.match(n.where, /s\.id = :number OR s\.space_id = :number/);
-  assert.match(n.where, /s\.userid IN \(:hostIds\)/);
+  assert.equal(w.replacements.like0, "%50\\%\\_off%", "wildcards in the search are literal");
+  const n = buildWhere({ words: [{ text: "565", people: [9] }] });
+  assert.match(n.where, /s\.id = :num0 OR s\.space_id = :num0/);
+  assert.match(n.where, /s\.userid IN \(:people0\)/);
 });
 
-test("search keeps the whole phrase in one binding across all fields", () => {
+test("search binds each word once across all fields, and needs every word (owner, 18 Dec 2026)", () => {
   const w = buildWhere({ search: "  yard   bondi  " });
-  assert.equal(w.replacements.phrase, "%yard bondi%");
-  assert.equal(Object.keys(w.replacements).length, 1);
-  assert.match(w.where, /s\.state LIKE :phrase/);
-  assert.match(w.where, /s\.name LIKE :phrase/);
+  assert.deepEqual(w.replacements, { like0: "%yard%", like1: "%bondi%" });
+  assert.match(w.where, /s\.state LIKE :like1/);
+  assert.match(w.where, /s\.name LIKE :like0/);
+  assert.match(w.where, /\) AND \(/);
 });
 
 test("a private identity match stays an alternative to the typed phrase", () => {
-  const w = buildWhere({ search: "hill bondi", host_ids: [9, 12] });
-  assert.deepEqual(w.replacements.hostIds, [9, 12]);
-  assert.match(w.where, / OR s\.userid IN \(:hostIds\)/);
+  const w = buildWhere({ words: [{ text: "hill" }, { text: "bondi", people: [9, 12] }] });
+  assert.deepEqual(w.replacements.people1, [9, 12]);
+  assert.match(w.where, / OR s\.userid IN \(:people1\)/);
 });
 
 test("statusOf follows the app's order: draft, then switched off, then calendar", () => {
@@ -213,4 +213,11 @@ test("export: refused before any file when nothing matches or too many match", a
   assert.match(lines[1], /"Big Yard","Live"/);
   assert.doesNotMatch(lines[1], /O'Brien|sarah@example\.com|0412345678/, "an export stays masked even after the code (owner, 26 Nov 2026)");
   assert.match(lines[1], /"15\.00","2","5\.00","4","3","2 Square Metre\(s\)"/);
+});
+
+test("rating filter: only a space that shows a rating can match it - one with no reviews shows none (filter audit, 18 Dec 2026)", () => {
+  // Staging space 406 holds avg_rating 4 with no reviews: the list shows "—", so "Rating at least 4" must not bring it.
+  const { where, replacements } = buildWhere({ rating_min: 4 });
+  assert.match(where, /s\.total_review > 0 AND s\.avg_rating >= :ratingMin/);
+  assert.equal(replacements.ratingMin, 4);
 });

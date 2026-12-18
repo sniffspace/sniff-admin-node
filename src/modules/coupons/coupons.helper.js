@@ -1,4 +1,4 @@
-const { containsPattern, spacePhraseSql, finishSearchPage } = require('../../helpers/search.helper');
+const { finishSearchPage, wordsWithPeople, wordGroups, searchWords } = require('../../helpers/search.helper');
 const { customerRollIds, customerSql, notDeletedSql } = require('../../helpers/customer-rule.helper');
 const { sequelize } = require('../../bootstrap/database');
 const { withNamedLock } = require('../../helpers/lock.helper');
@@ -11,6 +11,8 @@ const { showsReal, listIdentity, listIdentityNotice } = require('../../helpers/l
 const ok = (message, type, data) => ({ status: '1', code: 200, message, type, data });
 const fail = (code, type, message) => ({ status: '0', code, type, message });
 const select = async (sql, replacements = {}, transaction) => (await sequelize.query(sql, { replacements, ...(transaction ? { transaction } : {}) }))[0];
+// The eight fields the space picker has always searched (the old spacePhraseSql), now word by word.
+const SPACE_FIELDS = ['s.name', 's.suburb', 's.postcode', 's.state', 's.address', 's.streetName', 's.city', 'u.firstname'];
 const like = (value) => `%${String(value).replace(/[\\%_]/g, '\\$&')}%`;
 const bookingCount = `(SELECT COUNT(*) FROM dtm_booking b WHERE b.discount_id = d.id AND LOWER(TRIM(COALESCE(b.discount_type, ''))) IN ('coupon', 'coupen', 'book_again', ''))`;
 const maskCode = (value) => String(value || '').length > 4 ? `•••• ${String(value).slice(-4)}` : '••••';
@@ -43,13 +45,18 @@ async function options(kind, q, revealed = false) {
     if (!ids.length || kind === 'hosts') where.push(notDeletedSql('u'));
     if (kind === 'hosts') where.push('EXISTS (SELECT 1 FROM dtm_spaces hs WHERE hs.userid = u.id AND hs.is_deleted IS NULL)');
     if (search) {
-      replacements.search = like(search);
-      const clauses = ['u.firstname LIKE :search COLLATE utf8mb4_unicode_ci'];
-      if (/^\d+$/.test(search)) clauses.push('CAST(u.id AS CHAR) LIKE :search');
-      const found = await identity.search(search, { names: true }).catch(() => ({ ok: false }));
-      if (found.ok && found.ids.length) { replacements.identity_ids = found.ids; clauses.push('u.id IN (:identity_ids)'); }
-      if (!found.ok || found.partial) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
-      where.push(`(${clauses.join(' OR ')})`);
+      /* Owner, 18 Dec 2026: every word must be found, each in the first name, inside the customer number (a word of
+         digits, as before) or, through the sign-in index, in the real surname, email or mobile. */
+      let partial = false;
+      const { words, unavailable } = await wordsWithPeople(search, async (text) => {
+        const found = await identity.search(text, { names: true }).catch(() => ({ ok: false }));
+        if (found.partial) partial = true;
+        return found;
+      });
+      const found = wordGroups(words, (w) => [`u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci`,
+        ...(/^\d+$/.test(w.text) ? [`CAST(u.id AS CHAR) LIKE ${w.like}`] : []), ...(w.people ? [`u.id IN (${w.people})`] : [])]);
+      if (found.sql) { where.push(found.sql); Object.assign(replacements, found.replacements); }
+      if (unavailable || partial) notice = 'Identity search is temporarily unavailable. First name and customer number still work.';
     }
     const condition = where.length ? where.join(' AND ') : '1=1';
     const pageRows = await select(`SELECT u.id, u.firstname, u.lastname, u.email FROM dtm_user u WHERE ${condition} ORDER BY u.firstname, u.id LIMIT :limit OFFSET :offset`, { ...replacements, limit: perPage + 1 });
@@ -70,10 +77,11 @@ async function options(kind, q, revealed = false) {
   if (!ids.length) where.push('s.is_deleted IS NULL');
   const from = 'FROM dtm_spaces s' + (search ? ' LEFT JOIN dtm_user u ON u.id = s.userid' : '');
   if (search) {
-    replacements.phrase = containsPattern(search);
-    const numeric = /^\d{1,10}$/.test(search);
-    if (numeric) replacements.number = Number(search);
-    where.push(numeric ? '(' + spacePhraseSql + ' OR s.id = :number OR s.space_id = :number)' : spacePhraseSql);
+    /* Every word must be found in any of the eight space fields; a number is also the space's id or number. */
+    const found = wordGroups(searchWords(search).map((text) => ({ text })), (w) => [
+      ...SPACE_FIELDS.map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
+      ...(w.num ? [`s.id = ${w.num} OR s.space_id = ${w.num}`] : [])]);
+    if (found.sql) { where.push(found.sql); Object.assign(replacements, found.replacements); }
   }
   const condition = where.length ? where.join(' AND ') : '1=1';
   const pageRows = await select(`SELECT s.id, s.space_id, s.name, s.suburb, s.state ${from} WHERE ${condition} ORDER BY s.name, s.id LIMIT :limit OFFSET :offset`, { ...replacements, limit: perPage + 1 });

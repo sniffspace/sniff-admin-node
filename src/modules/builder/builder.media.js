@@ -16,6 +16,7 @@
 const crypto = require("node:crypto");
 const sharp = require("sharp");
 const { sequelize } = require("../../bootstrap/database");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const { siteNow } = require("../../helpers/clock.helper");
 const { withNamedLock } = require("../../helpers/lock.helper");
 const { wallText } = require("../../helpers/db-date.helper");
@@ -83,7 +84,6 @@ const run = (sql, replacements) => sequelize.query(sql, { replacements });
 const rowsOf = async (sql, replacements) => (await run(sql, replacements))[0];
 const wallOrNull = (value) => wallText(value) || null;
 const numberOrNull = (value) => (value === null || value === undefined ? null : Number(value));
-const escapeLike = (text) => String(text).replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /**
  * The widths of the copies made of a picture: the standard ones below its own width, then its width up to 1920.
@@ -441,9 +441,11 @@ function listQuery(filters, paging) {
   else if (filters.state !== "all") where.push("deleted_date IS NULL");
   if (filters.type === "pdf") where.push(`mime_type = '${PDF}'`);
   else if (filters.type === "picture") where.push(`mime_type <> '${PDF}'`);
-  if (filters.search) {
-    where.push("(title LIKE :search OR alt_text LIKE :search)");
-    replacements.search = `%${escapeLike(filters.search)}%`;
+  /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any field searched (OR). */
+  const found = wordGroups(searchWords(filters.search).map((text) => ({ text })), (w) => [`title LIKE ${w.like}`, `alt_text LIKE ${w.like}`]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
   const way = paging.order === "asc" ? "ASC" : "DESC";

@@ -5,12 +5,33 @@
 const { sequelize } = require("../../../bootstrap/database");
 const { identity } = require("../../../services/identity.service");
 const { showsReal, listIdentity, listIdentityNotice } = require("../../../helpers/list-identity.helper");
+const { cleanSearch, wordsWithPeople, wordGroups } = require("../../../helpers/search.helper");
 const { resolveBookingTimeZoneOffsetMinutes, localDateKey } = require("./app/services/spaceTimezone.service");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
 
 const STATUS_LABEL = Object.freeze({ 1: "Upcoming", 3: "Cancelled", 4: "Completed" });
+
+/**
+ * The search part of a space's bookings (owner, 18 Dec 2026): every word must be found, each anywhere in the booking
+ * number ("96B" finds 50096B) or the guest's first name, or in the guest's real surname, email or mobile through the
+ * identity index (CHANGE-2831: searched with or without the access code); a number word is also the booking id.
+ *
+ * @param {string} search - The text typed.
+ * @returns {Promise<{sql: string, params: object, notice: string|null}>} The condition ("" for no search), its values,
+ *   and the notice when the identity index could not answer.
+ */
+const searchWhere = async (search) => {
+  const { words, unavailable } = await wordsWithPeople(cleanSearch(search), (text) => identity.search(text, { names: true }));
+  const found = wordGroups(words, (w) => [
+    `b.booking_id LIKE ${w.like}`,
+    `b.user_id IN (SELECT u.id FROM dtm_user u WHERE u.firstname LIKE ${w.like} COLLATE utf8mb4_unicode_ci)`,
+    ...(w.num ? [`b.id = ${w.num}`] : []),
+    ...(w.people ? [`b.user_id IN (${w.people})`] : []),
+  ]);
+  return { sql: found.sql, params: found.replacements, notice: unavailable ? "Search by email, mobile or surname is not available right now." : null };
+};
 
 const list = async (spaceId, q, revealed = false) => {
   const [[s]] = await sequelize.query("SELECT id, state, latitude, longitude, is_deleted FROM dtm_spaces WHERE id = :id", { replacements: { id: spaceId } });
@@ -33,24 +54,10 @@ const list = async (spaceId, q, revealed = false) => {
     where.push("b.booking_status IN (:statuses)");
     params.statuses = q.status.map(String); // ENUM: matched by VALUE as text, never by index
   }
-  if (q.search) {
-    const escaped = q.search.replace(/[\%_]/g, (c) => `\${c}`);
-    if (/^[0-9]+$/.test(q.search)) {
-      /* A number is a booking number: the start of it, nothing else (the index stays in use). */
-      where.push("(b.booking_id = :search OR b.booking_id LIKE :like)");
-      Object.assign(params, { search: q.search, like: `${escaped}%` });
-    } else {
-      /* Words are a guest: real names from the identity store's index, first names from the main table. */
-      /* CHANGE-2831 - searched with or without the access code; only what is shown stays masked. */
-      const found = q.search.length >= 2 ? await identity.search(q.search, { names: true }) : { ok: false, ids: [] };
-      const parts = ["b.user_id IN (SELECT u.id FROM dtm_user u WHERE u.firstname LIKE :likeAny COLLATE utf8mb4_unicode_ci)"];
-      params.likeAny = `%${escaped}%`;
-      if (found.ok && found.ids.length) {
-        parts.push("b.user_id IN (:people)");
-        params.people = found.ids;
-      }
-      where.push(`(${parts.join(" OR ")})`);
-    }
+  const found = await searchWhere(q.search);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(params, found.params);
   }
   const sql = where.join(" AND ");
   const dir = q.when === "upcoming" ? "ASC" : "DESC";
@@ -94,7 +101,7 @@ const list = async (spaceId, q, revealed = false) => {
     sides: { upcoming: Number(sides.upcoming || 0), past: Number(sides.past || 0), all: Number(sides.upcoming || 0) + Number(sides.past || 0) },
     today,
     ...listIdentity(revealed, lookup),
-    notice: rows.length ? listIdentityNotice(revealed, lookup) : null,
+    notice: [found.notice, rows.length ? listIdentityNotice(revealed, lookup) : null].filter(Boolean).join(" ") || null,
   });
 };
 
@@ -121,4 +128,4 @@ const month = async (spaceId, monthKey, verifiedSpace = false) => {
   });
 };
 
-module.exports = { list, month };
+module.exports = { list, month, searchWhere };

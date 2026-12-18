@@ -465,9 +465,10 @@ test("P2.1g: the list is newest first through idx_page_media_library, sorts on t
   assert.match(media.listQuery({ type: "pdf" }, paging).sql, /WHERE deleted_date IS NULL AND mime_type = 'application\/pdf' ORDER/);
   assert.match(media.listQuery({ type: "picture" }, paging).sql, /WHERE deleted_date IS NULL AND mime_type <> 'application\/pdf' ORDER/);
   const searched = media.listQuery({ search: "50%_off" }, paging);
-  assert.match(searched.sql, /AND \(title LIKE :search OR alt_text LIKE :search\) ORDER/);
-  assert.match(searched.countSql, /AND \(title LIKE :search OR alt_text LIKE :search\)$/);
-  assert.equal(searched.replacements.search, "%50\\%\\_off%");
+  /* Owner, 18 Dec 2026: each word is its own group (here one word), every group required. */
+  assert.match(searched.sql, /AND \(\(title LIKE :like0 OR alt_text LIKE :like0\)\) ORDER/);
+  assert.match(searched.countSql, /AND \(\(title LIKE :like0 OR alt_text LIKE :like0\)\)$/);
+  assert.equal(searched.replacements.like0, "%50\\%\\_off%");
   for (const [sort, column] of Object.entries(media.SORTS)) {
     for (const order of ["asc", "desc"]) {
       const way = order.toUpperCase();

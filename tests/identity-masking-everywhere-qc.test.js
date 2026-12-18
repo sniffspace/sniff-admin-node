@@ -125,7 +125,7 @@ test("spaces: the host is masked before the code and real after it (owner, 4 Dec
     assert.equal(lookups, 0);
     /* CHANGE-2831 - the search itself works without the code; what is shown stays masked */
     assert.deepEqual(searches, ["real.person@example.test"], "the real-name index IS searched while masked (owner 2026-10-26)");
-    assert.deepEqual(filtersSeen.host_ids, [901]);
+    assert.deepEqual(filtersSeen.words.map((w) => w.people), [[901]], "each word carries the people the index found for it (owner, 18 Dec 2026)");
     assert.equal(masked.body.data.notice, null);
     assert.doesNotMatch(JSON.stringify(masked.body), LEAK);
 
@@ -138,7 +138,7 @@ test("spaces: the host is masked before the code and real after it (owner, 4 Dec
     assert.equal(after.body.data.rows[0].host_identity, "ok");
     assert.equal(after.body.data.identity_revealed, true);
     assert.deepEqual(searches, ["real.person@example.test", "real.person@example.test"]);
-    assert.deepEqual(filtersSeen.host_ids, [901]);
+    assert.deepEqual(filtersSeen.words.map((w) => w.people), [[901]], "each word carries the people the index found for it (owner, 18 Dec 2026)");
     assert.equal(listReads, 1);
     assert.equal(lookups, 0, "a list never uses the record page's read");
   } finally {
@@ -158,14 +158,14 @@ test("bookings: a real surname and a long number (a mobile) are searched with or
   try {
     await (await as()).get("/api/bookings?search=REALSURNAME");
     assert.deepEqual(searches, ["REALSURNAME"]);
-    assert.deepEqual(filtersSeen.people_ids, [901]);
+    assert.deepEqual(filtersSeen.words.map((w) => w.people), [[901]], "each word carries the people the index found for it (owner, 18 Dec 2026)");
 
     await (await as()).get("/api/bookings?search=0411222333");
     assert.deepEqual(searches, ["REALSURNAME", "0411222333"], "a long number is looked up as a mobile too");
 
     await (await as(1, { code: true })).get("/api/bookings?search=REALSURNAME");
     assert.deepEqual(searches, ["REALSURNAME", "0411222333", "REALSURNAME"]);
-    assert.deepEqual(filtersSeen.people_ids, [901]);
+    assert.deepEqual(filtersSeen.words.map((w) => w.people), [[901]], "each word carries the people the index found for it (owner, 18 Dec 2026)");
   } finally {
     bookingQueries.list = savedList;
   }

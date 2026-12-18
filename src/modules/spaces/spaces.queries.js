@@ -47,7 +47,11 @@ const LIST_COLUMNS = `s.id, s.space_id, s.userid, s.name, s.suburb, s.state, s.p
   s.maxdogs, s.timeperbooking, s.isactive, s.isdraft, s.avg_rating, s.total_review, s.createddate, s.live_date,
   ${HAS_CALENDAR} AS has_calendar, u.firstname AS host_firstname, u.lastname AS host_masked_lastname, u.email AS host_masked_email, u.mobile AS host_masked_mobile`;
 
-const { containsPattern, spacePhraseSql, finishSearchPage } = require("../../helpers/search.helper");
+const { finishSearchPage, searchWords, wordGroups } = require("../../helpers/search.helper");
+
+/* The eight fields a space is searched in; legacy space names use a binary collation, so each LIKE names a
+   case-insensitive one. */
+const SPACE_FIELDS = ["s.name", "s.suburb", "s.postcode", "s.state", "s.address", "s.streetName", "s.city", "u.firstname"];
 
 /**
  * WHERE for the list from already-validated filters.
@@ -91,24 +95,26 @@ const buildWhere = (f) => {
     replacements.dogsMin = f.dogs_min;
   }
   if (f.rating_min !== undefined) {
-    where.push("s.avg_rating >= :ratingMin");
+    /* The list shows a rating only when the space has reviews (spaces.helper shapeRow), so the filter asks the same:
+       a space with an average stored but no reviews shows "—" and must not match (filter audit, 18 Dec 2026). */
+    where.push("s.total_review > 0 AND s.avg_rating >= :ratingMin");
     replacements.ratingMin = f.rating_min;
   }
   if (f.has_reviews === "1") where.push("s.total_review > 0");
   if (f.has_reviews === "0") where.push("(s.total_review = 0 OR s.total_review IS NULL)");
 
-  if (f.search) {
-    const alternatives = [spacePhraseSql];
-    replacements.phrase = containsPattern(f.search);
-    if (/^\d{1,10}$/.test(f.search)) {
-      replacements.number = Number(f.search);
-      alternatives.push("s.id = :number", "s.space_id = :number");
-    }
-    if (f.host_ids?.length) {
-      alternatives.push("s.userid IN (:hostIds)");
-      replacements.hostIds = f.host_ids;
-    }
-    where.push("(" + alternatives.join(" OR ") + ")");
+  /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any of the eight fields (OR), so
+     "Yard Bondi" finds Big Yard in Bondi; a number word is also the space's id or number exactly, and a word that
+     names a host by real surname, email or mobile brings that host's spaces. */
+  const words = Array.isArray(f.words) ? f.words : searchWords(f.search).map((text) => ({ text }));
+  const found = wordGroups(words, (w) => [
+    ...SPACE_FIELDS.map((column) => `${column} LIKE ${w.like} COLLATE utf8mb4_unicode_ci`),
+    ...(w.num ? [`s.id = ${w.num}`, `s.space_id = ${w.num}`] : []),
+    ...(w.people ? [`s.userid IN (${w.people})`] : []),
+  ]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   return { where: where.join(" AND "), replacements };
 };

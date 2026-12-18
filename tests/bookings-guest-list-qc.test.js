@@ -143,19 +143,19 @@ test("deleted bookings are left out by id, never by a scan of is_deleted", async
 test("search: a first name is matched anywhere in it and bound, a number is found anywhere inside the id and the account number", async () => {
   await (await as(1)).get("/api/bookings/guests?search=do%25n_a");
   let [count, rows] = reads();
-  assert.match(count.sql, /COUNT\(\*\) AS total FROM dtm_user u WHERE EXISTS \(SELECT 1 FROM dtm_booking b WHERE b\.user_id = u\.id\) AND \(u\.firstname LIKE :like\)$/);
-  assert.match(rows.sql, /FROM dtm_user u JOIN dtm_booking b ON b\.user_id = u\.id WHERE \(u\.firstname LIKE :like\) GROUP BY u\.id ORDER BY total_booking DESC, u\.id DESC LIMIT :limit OFFSET :offset$/);
-  assert.equal(rows.replacements.like, "%do\\%n\\_a%", "LIKE wildcards typed by the admin are escaped");
+  assert.match(count.sql, /COUNT\(\*\) AS total FROM dtm_user u WHERE EXISTS \(SELECT 1 FROM dtm_booking b WHERE b\.user_id = u\.id\) AND \(\(u\.firstname LIKE :like0\)\)$/);
+  assert.match(rows.sql, /FROM dtm_user u JOIN dtm_booking b ON b\.user_id = u\.id WHERE \(\(u\.firstname LIKE :like0\)\) GROUP BY u\.id ORDER BY total_booking DESC, u\.id DESC LIMIT :limit OFFSET :offset$/);
+  assert.equal(rows.replacements.like0, "%do\\%n\\_a%", "LIKE wildcards typed by the admin are escaped");
   assert.doesNotMatch(rows.sql, /do%n_a/, "the value is bound, never pasted into SQL");
   sqls = [];
   await (await as(1)).get("/api/bookings/guests?search=20286");
   [count, rows] = reads();
   /* Owner, 30 Nov 2026: typing 1320 must find 990001320 and 100990001320 - a number is matched
      anywhere inside the customer ID and the account number, like %1320%, not only as a whole. */
-  assert.match(rows.sql, /\(u\.firstname LIKE :like OR CAST\(u\.id AS CHAR\) LIKE :like OR CAST\(u\.accountid AS CHAR\) LIKE :like\)/);
-  assert.equal(rows.replacements.like, "%20286%");
-  assert.equal(rows.replacements.num, undefined);
-  assert.match(count.sql, /CAST\(u\.id AS CHAR\) LIKE :like/);
+  assert.match(rows.sql, /\(u\.firstname LIKE :like0 OR CAST\(u\.id AS CHAR\) LIKE :like0 OR CAST\(u\.accountid AS CHAR\) LIKE :like0\)/);
+  assert.equal(rows.replacements.like0, "%20286%");
+  assert.equal(rows.replacements.num0, undefined, "a number is matched anywhere here, never as an exact id");
+  assert.match(count.sql, /CAST\(u\.id AS CHAR\) LIKE :like0/);
 });
 
 test("sorting by name or joined date pages the guests first and counts only the rows shown", async () => {
@@ -168,6 +168,17 @@ test("sorting by name or joined date pages the guests first and counts only the 
   const bad = await (await as(1)).get("/api/bookings/guests?sort=password");
   assert.equal(bad.status, 400, "an unknown sort is refused, it never reaches SQL");
   assert.equal(reads().length, sqls.slice(0, before).filter((s) => /total_booking|AS total\b/.test(s.sql)).length);
+});
+
+/* Owner, 18 Dec 2026: every word typed must be found, each in any field - "Donna 1320" is Donna whose id or account
+   number holds 1320, not the phrase "Donna 1320" inside a first name. */
+test("search: every word must be found, each in the first name or (a number) anywhere in the id or account number", async () => {
+  await (await as(1)).get("/api/bookings/guests?search=Donna%20%201320");
+  const [count, rows] = reads();
+  assert.equal(rows.replacements.like0, "%Donna%");
+  assert.equal(rows.replacements.like1, "%1320%");
+  assert.match(rows.sql, /\(\(u\.firstname LIKE :like0\) AND \(u\.firstname LIKE :like1 OR CAST\(u\.id AS CHAR\) LIKE :like1 OR CAST\(u\.accountid AS CHAR\) LIKE :like1\)\)/);
+  assert.match(count.sql, /AND \(\(u\.firstname LIKE :like0\) AND /);
 });
 
 test("validation: a search that is too long, a bad page size and a bad order are refused in plain words", async () => {

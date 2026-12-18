@@ -14,6 +14,7 @@
 const { sequelize } = require("../../bootstrap/database");
 const log = require("../../helpers/log.helper");
 const { siteNow } = require("../../helpers/clock.helper");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const { wallText } = require("../../helpers/db-date.helper");
 const { withNamedLock } = require("../../helpers/lock.helper");
 const { affectedOf, insertIdOf } = require("./builder.versions");
@@ -61,7 +62,6 @@ const invalid = (field, message) => fail(400, "validation", message, { field });
 const run = (sql, replacements) => sequelize.query(sql, { replacements });
 const rowsOf = async (sql, replacements) => (await run(sql, replacements))[0];
 const wallOrNull = (value) => wallText(value) || null;
-const escapeLike = (text) => String(text).replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /**
  * The one form of an address sniff-node compares: lower case, no trailing slash (its normalise()).
@@ -359,9 +359,11 @@ function listQuery(filters, { sort, order, perPage, offset }) {
     where.push("r.created_from = :madeBy");
     replacements.madeBy = filters.created_from;
   }
-  if (filters.search) {
-    where.push("(r.from_path LIKE :search OR r.to_path LIKE :search OR p.name LIKE :search OR p.slug LIKE :search)");
-    replacements.search = `%${escapeLike(filters.search)}%`;
+  /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any field searched (OR). */
+  const found = wordGroups(searchWords(filters.search).map((text) => ({ text })), (w) => [`r.from_path LIKE ${w.like}`, `r.to_path LIKE ${w.like}`, `p.name LIKE ${w.like}`, `p.slug LIKE ${w.like}`]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
   const way = order === "asc" ? "ASC" : "DESC";

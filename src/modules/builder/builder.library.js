@@ -12,6 +12,7 @@
 const { sequelize } = require("../../bootstrap/database");
 const log = require("../../helpers/log.helper");
 const { siteNow } = require("../../helpers/clock.helper");
+const { searchWords, wordGroups } = require("../../helpers/search.helper");
 const { wallText } = require("../../helpers/db-date.helper");
 const { withNamedLock } = require("../../helpers/lock.helper");
 const { PAGES } = require("../pages/pages.registry");
@@ -71,7 +72,6 @@ const fail = (code, type, message, data = null) => ({ status: "0", code, type, m
 const run = (sql, replacements) => sequelize.query(sql, { replacements });
 const rowsOf = async (sql, replacements) => (await run(sql, replacements))[0];
 const wallOrNull = (value) => wallText(value) || null;
-const escapeLike = (text) => String(text).replace(/[\\%_]/g, (c) => `\\${c}`);
 const isTaken = (error) => Boolean(error && (error.name === "SequelizeUniqueConstraintError" || (error.original && error.original.code === "ER_DUP_ENTRY") || /Duplicate entry/.test(String(error.message))));
 const notFound = (kind) => fail(404, "not_found", `That ${LABEL[kind][0]} can't be found.`);
 const plural = (n) => (n === 1 ? "page or template" : "pages or templates");
@@ -427,9 +427,11 @@ function listQuery(kind, filters, { sort, order, perPage, offset }) {
   const state = filters.state || "active";
   if (state === "active") where.push("p.deleted_date IS NULL");
   else if (state === "bin") where.push("p.deleted_date IS NOT NULL");
-  if (filters.search) {
-    where.push("(p.name LIKE :search OR p.entry_key LIKE :search)");
-    replacements.search = `%${escapeLike(filters.search)}%`;
+  /* Owner, 18 Dec 2026: every word must be found (AND), each anywhere in any field searched (OR). */
+  const found = wordGroups(searchWords(filters.search).map((text) => ({ text })), (w) => [`p.name LIKE ${w.like}`, `p.entry_key LIKE ${w.like}`]);
+  if (found.sql) {
+    where.push(found.sql);
+    Object.assign(replacements, found.replacements);
   }
   const whereSql = ` WHERE ${where.join(" AND ")}`;
   const way = order === "desc" ? "DESC" : "ASC";

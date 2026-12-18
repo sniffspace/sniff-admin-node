@@ -6,6 +6,7 @@
 // still being read shows by first name for that moment.
 const { queries, KIND_OF_TYPE } = require("./reviews.queries");
 const { identity } = require("../../services/identity.service");
+const { cleanSearch, wordsWithPeople } = require("../../helpers/search.helper");
 const { listIdentity, listIdentityNotice } = require("../../helpers/list-identity.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
@@ -30,14 +31,13 @@ const toFilters = async (q) => {
     booking: q.booking,
     anonymous: q.anonymous,
     has_text: q.has_text,
-    search: q.search ? q.search.trim() : "",
+    search: cleanSearch(q.search),
   };
   let notice = null;
-  if (filters.search.length >= 2) {
-    const found = await identity.search(filters.search, { names: true });
-    if (found.ok) filters.people_ids = found.ids;
-    else notice = "Search by a person's email, mobile or surname is not available right now - showing matches by review text, space, booking and first name only.";
-  }
+  /* Each word is asked on its own (owner, 18 Dec 2026: every word must be found, in any field). */
+  const { words, unavailable } = await wordsWithPeople(filters.search, (text) => identity.search(text, { names: true }));
+  filters.words = words;
+  if (unavailable) notice = "Search by a person's email, mobile or surname is not available right now - showing matches by review text, space, booking and first name only.";
   return { filters, notice };
 };
 

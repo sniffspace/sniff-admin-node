@@ -3,7 +3,7 @@
 // reads the same here as in the app. The guest's and host's real surname, email
 // and mobile come from the identity store - never the masked copies kept on the
 // booking row.
-const { cleanSearch, searchWords } = require("../../helpers/search.helper");
+const { cleanSearch, wordsWithPeople } = require("../../helpers/search.helper");
 const { queries, STATUS_CODES } = require("./bookings.queries");
 const { identity } = require("../../services/identity.service");
 const log = require("../../helpers/log.helper");
@@ -197,14 +197,9 @@ const toFilters = async (q, revealed = true) => {
      is asked on its own (owner, 18 Dec 2026: every word must be found, in any field), so "Donna Evans" finds the
      booking whose guest is Donna and whose surname is Evans. A short number is only a booking; a long one may
      also be a mobile. */
-  filters.words = await Promise.all(searchWords(filters.search).map(async (text) => {
-    const number = /^\d{1,10}$/.test(text);
-    if (number ? text.length < 6 : text.length < 2) return { text };
-    const found = await identity.search(text, { names: true });
-    if (found.ok) return { text, people: found.ids };
-    if (!number) notice = "Search by email, mobile or surname is not available right now - showing matches by booking number, space and first name only.";
-    return { text };
-  }));
+  const { words, unavailable } = await wordsWithPeople(filters.search, (text) => identity.search(text, { names: true }));
+  filters.words = words;
+  if (unavailable) notice = "Search by email, mobile or surname is not available right now - showing matches by booking number, space and first name only.";
   return { filters, notice };
 };
 
