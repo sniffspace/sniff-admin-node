@@ -2,6 +2,7 @@
 // failure), sorting safety, the record, and the switches. The SQL is stubbed
 // here; its counts were proven on the live copy with independent SQL and the
 // switches on a throwaway copy of staging (CHANGE log 2026-10-24).
+const { sequelize } = require("../src/bootstrap/database");
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const request = require("supertest");
@@ -59,6 +60,8 @@ const real = {
   list: queries.list,
   one: queries.one,
   counts: queries.counts,
+  guestWalletCents: queries.guestWalletCents,
+  walletBalanceCents: queries.walletBalanceCents,
   updateFlags: queries.updateFlags,
   check: laravel.checkEmailPassword,
   /* Two different functions: one key each, or the second would overwrite the first and laravel.searchUsers would be
@@ -98,6 +101,9 @@ beforeEach(() => {
     return { rows: [row], total: 1 };
   };
   queries.one = async (id) => (id === 501 ? { ...row } : id === 1 ? { ...row, id: 1, access_level: "all" } : null);
+  /* The record also reads the two wallets for an admin who may read finance; no database here. */
+  queries.guestWalletCents = async () => 0;
+  queries.walletBalanceCents = async () => 0;
   queries.counts = async () => ({ dogs: { total: 2, active: 1 }, spaces: { total: 1, live: 1 }, bookings_as_guest: { upcoming: 1, cancelled: 0, completed: 4 }, bookings_as_host: { upcoming: 0, cancelled: 1, completed: 9 } });
   queries.updateFlags = async (id, fields) => {
     calls.push({ name: "updateFlags", id, fields });
@@ -116,7 +122,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   db.restore();
-  Object.assign(queries, { list: real.list, one: real.one, counts: real.counts, updateFlags: real.updateFlags });
+  Object.assign(queries, { list: real.list, one: real.one, counts: real.counts, updateFlags: real.updateFlags, guestWalletCents: real.guestWalletCents, walletBalanceCents: real.walletBalanceCents });
   laravel.checkEmailPassword = real.check;
   laravel.searchUsers = real.laravelSearch;
   Object.assign(identity, { lookup: real.lookup, forList: real.forList, available: real.available, findIds: real.findIds, search: real.identitySearch });
@@ -405,4 +411,30 @@ test("customerRule: the app's isFrontLoginRole - a front role or no role at all;
   assert.equal(isCustomerRow({ roll_id: 99, access_level: null }), false, "a role that no longer exists is not assumed to be a customer");
   assert.equal(customerSql("x", [6, 9]).sql, "(x.roll_id IN (:customerRolls) OR x.roll_id = 0 OR x.roll_id IS NULL)");
   assert.equal(notDeletedSql("x"), "(x.is_deleted <> '1' OR x.is_deleted IS NULL)");
+});
+
+/* Owner, 22 Dec 2026: the user's page showed no wallet balance, unlike the old admin (Guest Wallet and Host Wallet
+   on its customer view). The figures are the same ones the Users list shows, behind the same finance permission. */
+test("record: the guest wallet and the host wallet, only for an admin who may read finance", async (t) => {
+  t.mock.method(queries, "walletBalanceCents", async (id) => (id === 501 ? 4550 : 0));
+  t.mock.method(queries, "guestWalletCents", async (id) => (id === 501 ? -1225 : 0));
+  const admin = await as(1);
+  let res = await admin.get("/api/customers/501");
+  assert.equal(res.status, 200);
+  const type = res.body.data.customer.account_type;
+  const expected = { guest_cents: ["dog", "both"].includes(type) ? -1225 : null, host_cents: ["space", "both"].includes(type) ? 4550 : null };
+  assert.deepEqual(res.body.data.wallets, expected);
+  res = await (await as(3)).get("/api/customers/501");
+  assert.equal(res.status, 200);
+  assert.equal(Object.hasOwn(res.body.data, "wallets"), false, "no finance permission, no balances");
+});
+
+test("guestWalletCents reads the newest guest ledger row; none means $0", async (t) => {
+  const answers = [[[{ cents: "-1225" }]], [[]]];
+  let sql = "";
+  t.mock.method(sequelize, "query", async (text, options) => { sql = text; assert.deepEqual(options.replacements, { id: 501 }); return answers.shift(); });
+  /* The shared setup stubs the read for the record tests; this test runs the real one. */
+  assert.equal(await real.guestWalletCents.call(queries, 501), -1225);
+  assert.match(sql, /FROM dtm_dog_transaction t WHERE t\.userid = :id ORDER BY t\.id DESC LIMIT 1/);
+  assert.equal(await real.guestWalletCents.call(queries, 501), 0);
 });

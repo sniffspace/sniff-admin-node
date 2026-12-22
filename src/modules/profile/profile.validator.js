@@ -5,9 +5,10 @@
 // the real dtm_user columns.
 const Joi = require("joi");
 const { NAME_PATTERN, NAME_HINT } = require("../customers/customers.edit");
+const { PASSWORD_MAX, newPasswordRule } = require("../../helpers/password-policy.helper");
 
 /** The page's own limits; the form shows the smaller of these and the column's size. */
-const RULE_LIMITS = Object.freeze({ firstname: 50, lastname: 50, username: 30, phone: 10, fax: 10, address: 255, suburb: 100, state: 50, postcode: 4, password: 30 });
+const RULE_LIMITS = Object.freeze({ firstname: 50, lastname: 50, username: 30, phone: 10, fax: 10, address: 255, suburb: 100, state: 50, postcode: 4, password: PASSWORD_MAX });
 
 const NO_ANGLE = /^[^<>]*$/;
 
@@ -82,21 +83,8 @@ const save = Joi.object({
     "string.max": "Phone number is too long.",
     "string.pattern.base": "Please enter a valid Australian phone number.",
   }),
-  password: Joi.string()
-    .allow("")
-    .min(7)
-    .max(RULE_LIMITS.password)
-    .custom((value, helpers) => {
-      if (!/[A-Z]/.test(value) || !/\d/.test(value) || !/[^A-Za-z0-9\s]/.test(value)) return helpers.error("password.strength");
-      if (/\s/.test(value)) return helpers.error("password.space");
-      return value;
-    })
-    .messages({
-      "string.min": "Password must have at least 7 characters.",
-      "string.max": "Password can be up to 30 characters.",
-      "password.strength": "Password must have at least one uppercase letter, one digit and one special character.",
-      "password.space": "Whitespace is not allowed in the password.",
-    }),
+  /* Empty = keep the password I have. The surname and email the sign-in service holds are checked in the helper. */
+  password: newPasswordRule({ required: false, personal: (form) => [form.firstname, form.lastname, form.username] }),
   /* `is` must be required: Joi's `is` otherwise also matches a password that was not sent at all. */
   confirm_password: Joi.when("password", {
     is: Joi.string().min(1).required(),

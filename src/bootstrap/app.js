@@ -9,6 +9,7 @@ require("express-async-errors");
 
 const { corsOrigins, positiveInt } = require("../config/env");
 const { createGlobalRateLimiter } = require("../middlewares/rate-limit.middleware");
+const { requireAdmin } = require("../middlewares/auth.middleware");
 const errorHandler = require("../middlewares/error.middleware");
 const response = require("../helpers/response.helper");
 const healthController = require("../modules/health/health.controller");
@@ -43,10 +44,12 @@ app.get("/health", healthController.getHealth);
 // The Page manager saves a whole page's changes at once, formatting included (a legal page has
 // up to 800 fields). Its own parser reads up to 4 MB; the stored draft is capped at 2 MB by the
 // module itself. Every other route keeps 1 MB (the parser below skips a body already read).
-app.use("/api/pages", express.json({ limit: "4mb" }));
+// requireAdmin first: a visitor with no valid sign-in is refused before a 4 MB / 8 MB body is read. (The routers'
+// own requireAdmin then skips - it already ran for this request.)
+app.use("/api/pages", requireAdmin, express.json({ limit: "4mb" }));
 // The page builder saves a whole page as one JSON value: up to 8 MB a request (design section 9.3);
 // the stored page is capped at 12 MB by the module itself, and a larger page is sent in parts.
-app.use("/api/builder", express.json({ limit: "8mb" }));
+app.use("/api/builder", requireAdmin, express.json({ limit: "8mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 

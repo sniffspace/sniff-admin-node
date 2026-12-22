@@ -186,6 +186,30 @@ test("permissions: sessions and bank need their own keys (a view-only role gets 
   assert.equal((await request(app).get("/api/customers/501/bank")).status, 401);
 });
 
+test("deviceLabel: a website session is named by its browser and system when the app recorded them", () => {
+  /* Owner, 22 Dec 2026: two sessions both called "Web Browser" could not be told apart. */
+  const web = { device_name: "Web Browser", platform: "web" };
+  assert.equal(deviceLabel({ ...web, device_meta: { browser_name: "Chrome", browser_version: "142.0.7444.60", browser_platform: "Win32" } }), "Chrome 142 on Windows");
+  assert.equal(deviceLabel({ ...web, device_meta: JSON.stringify({ browser_name: "Safari", browser_platform: "MacIntel" }) }), "Safari on macOS", "stored as text");
+  assert.equal(deviceLabel({ ...web, device_meta: { browser_name: "Chrome", browser_user_agent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/142.0" } }), "Chrome on Android", "the system from the user agent");
+  assert.equal(deviceLabel({ ...web, device_meta: { browser_name: "Firefox" } }), "Firefox", "no system recorded");
+  assert.equal(deviceLabel({ nickname: "Home iPad", device_meta: { browser_name: "Chrome" } }), "Home iPad", "the person's own name still wins");
+  assert.equal(deviceLabel({ ...web, device_meta: "not json" }), "Web Browser", "unreadable details fall back to the stored name");
+  assert.equal(deviceLabel({ ...web, device_meta: { browser_name: "<b>x</b>".repeat(40) } }).length <= 60, true, "a long stored name is cut");
+});
+
+test("sessions: each row says whether it is the website or the app", async () => {
+  const future = new Date(Date.now() + 3600e3);
+  sessionRows = [
+    { id: 21, device_uid: "a1", expires_at: future, device_name: "Web Browser", platform: "web", device_meta: { browser_name: "Chrome", browser_version: "142", browser_platform: "Win32" } },
+    { id: 22, device_uid: "a2", expires_at: future, model_name: "iPhone 15", platform: "ios", device_type: "phone" },
+    { id: 23, device_uid: "a3", expires_at: future, device_name: "Web Browser", platform: "web", device_meta: null },
+  ];
+  const { rows } = (await (await as(1)).get("/api/customers/501/sessions")).body.data;
+  assert.deepEqual(rows.map((r) => [r.device, r.kind]), [["Chrome 142 on Windows", "web"], ["iPhone 15 (ios)", "app"], ["Web Browser", "web"]]);
+  assert.equal(Object.hasOwn(rows[0], "device_meta"), false, "the stored details (they hold an IP address) never leave the server");
+});
+
 test("deviceLabel: nickname, then name + platform without repeating, then whatever is known", () => {
   assert.equal(deviceLabel({ nickname: "Home iPad" }), "Home iPad");
   assert.equal(deviceLabel({ device_name: "Chrome on Windows", platform: "Windows" }), "Chrome on Windows");

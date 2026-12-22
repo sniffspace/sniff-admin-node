@@ -120,7 +120,7 @@ const bulk = async (req, res) =>
   answer(res, await helper.bulk(req.validBody.action, req.validBody.ids, actor(req)));
 
 // GET /:id
-const getOne = async (req, res) => answer(res, await helper.getOne(req.validParams.id, revealed(req)));
+const getOne = async (req, res) => answer(res, await helper.getOne(req.validParams.id, revealed(req), overview.capabilities(req.admin.permissions).finance));
 
 // PUT /:id
 const updateCustomer = async (req, res) =>

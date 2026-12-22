@@ -202,10 +202,36 @@ async function upcoming(id, query) {
   return ok("Upcoming bookings", "customer_upcoming", result);
 }
 
-const getOne = async (id, revealed = true) => {
+/**
+ * Reads the two wallet balances of a user, each only for the side of the account that has one (the Users list's
+ * rule): a guest wallet for a dog owner, a host wallet for a host, both for "Both".
+ *
+ * @param {object} u - The user row.
+ * @returns {Promise<{guest_cents: number|null, host_cents: number|null}>} The balances in cents; null where the
+ *   account has no such side.
+ */
+const walletsOf = async (u) => {
+  const type = String(u.account_type || "");
+  const [guest, host] = await Promise.all([
+    ["dog", "both"].includes(type) ? queries.guestWalletCents(Number(u.id)) : null,
+    ["space", "both"].includes(type) ? queries.walletBalanceCents(Number(u.id)) : null,
+  ]);
+  return { guest_cents: guest, host_cents: host };
+};
+
+/**
+ * Builds one user's record.
+ *
+ * @param {number} id - The user id.
+ * @param {boolean} [revealed=true] - Whether this session may see real contact details.
+ * @param {boolean} [finance=false] - Whether the admin may read finance; only then the wallet balances are added
+ *   (owner, 22 Dec 2026: the old admin showed them on the customer's page).
+ * @returns {Promise<object>} The answer.
+ */
+const getOne = async (id, revealed = true, finance = false) => {
   const u = await queries.one(id);
   if (!u || u.access_level !== "front") return fail(404, "not_found", "That customer does not exist.");
-  const [counts, lookup] = await Promise.all([queries.counts(id), identityFor([u], { exact: true }, revealed)]);
+  const [counts, lookup, wallets] = await Promise.all([queries.counts(id), identityFor([u], { exact: true }, revealed), finance ? walletsOf(u) : null]);
   const real = revealed && lookup.ok ? lookup.byId.get(Number(id)) : null;
   return ok("Customer", "customer", {
     customer: {
@@ -219,6 +245,7 @@ const getOne = async (id, revealed = true) => {
       updated_date: u.updated_date || null,
     },
     counts,
+    ...(wallets ? { wallets } : {}),
     flag_meta: FLAGS,
     identity_revealed: revealed,
     notice: identityNotice(lookup, revealed),

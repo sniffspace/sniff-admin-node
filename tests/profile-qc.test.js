@@ -45,7 +45,9 @@ const COLUMNS = [
   { name: "country", type: "int", max: null },
 ];
 const FORM = Object.freeze({ firstname: "Rohit", username: "rohit_admin", phone: "0298765432", fax: "", address: "1 Main St", suburb: "Sydney", state: "NSW", country_id: 13, postcode: "2000" });
-const PASSWORD = "Abcde1!x";
+const PASSWORD = "Brisk7!Wombat-Hq";
+/* 16 characters of every kind with no repeat and no run; eight of them make the longest password allowed. */
+const BLOCK = "Kq7!Zm2#Xw9$Rt4%";
 
 let db;
 let calls;
@@ -144,7 +146,7 @@ test("before the code: the masked copies the row holds, the sign-in service not 
   assert.equal(d.notice, null);
   assert.deepEqual(d.countries, [{ id: 13, name: "Australia" }, { id: 99, name: "New Zealand" }]);
   /* the old page's own limits, capped by the real column where that is smaller */
-  assert.deepEqual(d.limits, { firstname: 50, lastname: 50, username: 30, phone: 10, fax: 10, address: 60, suburb: 45, state: 50, postcode: 4, password: 30 });
+  assert.deepEqual(d.limits, { firstname: 50, lastname: 50, username: 30, phone: 10, fax: 10, address: 60, suburb: 45, state: 50, postcode: 4, password: 128 });
   assert.deepEqual(names(), [], "nothing is read from the sign-in service before the code");
 });
 
@@ -249,29 +251,54 @@ test("surname, mobile and a new password wait for the access code: 403, nothing 
   assert.deepEqual(calls.filter((c) => c.name !== "one"), [], "not even the name was saved: the whole form waits");
 });
 
-test("old myAdmin's password rule: 7 to 30 characters, an uppercase letter, a digit and a special character, no spaces - and confirmed", async () => {
+test("a new password: 16 to 128 characters, every kind of character, nothing easy and not the admin's own name - and confirmed (owner, 22 Dec 2026)", async () => {
   const admin = await as(1, { code: true });
+  const mix = "Password must have at least one uppercase letter, one lowercase letter, one digit and one special character.";
+  const personal = "Password cannot contain the account's name or email address.";
   const refused = [
-    ["Abcd1!", "Abcd1!", "password", "Password must have at least 7 characters."],
-    [`Abcde1!${"x".repeat(24)}`, `Abcde1!${"x".repeat(24)}`, "password", "Password can be up to 30 characters."],
-    ["abcdef1!", "abcdef1!", "password", "Password must have at least one uppercase letter, one digit and one special character."],
-    ["Abcdefg!", "Abcdefg!", "password", "Password must have at least one uppercase letter, one digit and one special character."],
-    ["Abcdefg1", "Abcdefg1", "password", "Password must have at least one uppercase letter, one digit and one special character."],
-    ["Abc def1!", "Abc def1!", "password", "Whitespace is not allowed in the password."],
-    [PASSWORD, "Abcde1!y", "confirm_password", "Confirm password must be the same as the new password."],
-    [PASSWORD, "", "confirm_password", "Please confirm the new password."],
+    ["Brisk7!Wombat-H", "password", "Password must have at least 16 characters."],
+    ["Abcde1!x", "password", "Password must have at least 16 characters."],
+    [`${BLOCK.repeat(8)}A`, "password", "Password can be up to 128 characters."],
+    ["Brisk7! Wombat-Hq", "password", "Spaces and other invisible characters are not allowed in the password."],
+    ["brisk7!wombat-hq", "password", mix],
+    ["BRISK7!WOMBAT-HQ", "password", mix],
+    ["Brisk-!Wombat-Hq", "password", mix],
+    ["Brisk7xWombat9Hq", "password", mix],
+    ["Brisk7!Wooombat-H", "password", "Password cannot use the same character three or more times in a row."],
+    ["Brisk7!Wombat-1234", "password", "Password cannot contain four characters in a row in order, such as 1234 or abcd."],
+    ["My-Password-7!Wq", "password", "Password cannot contain an easy word such as “password”, “admin” or “qwerty”."],
+    /* The admin's own words: the first name on the form, the surname and the email the sign-in service holds. */
+    ["Rohit7!Wombat-Hq9", "password", personal],
+    ["Arora7!Wombat-Hq9", "password", personal],
   ];
-  for (const [password, confirm, field, message] of refused) {
-    const res = await admin.put("/api/profile", { ...FORM, password, confirm_password: confirm });
+  for (const [password, field, message] of refused) {
+    const res = await admin.put("/api/profile", { ...FORM, password, confirm_password: password });
     assert.equal(res.status, 400, password);
     assert.equal(res.body.message, message, password);
     assert.equal(res.body.data.field, field, password);
   }
-  assert.deepEqual(writes(), []);
-  for (const ok of ["Abcde1!", `Abcde1!${"x".repeat(23)}`]) {
+  for (const [confirm, message] of [["Brisk7!Wombat-Hx", "Confirm password must be the same as the new password."], ["", "Please confirm the new password."]]) {
+    const res = await admin.put("/api/profile", { ...FORM, password: PASSWORD, confirm_password: confirm });
+    assert.equal(res.status, 400, confirm);
+    assert.equal(res.body.message, message);
+    assert.equal(res.body.data.field, "confirm_password");
+  }
+  /* The username counts as the admin's own word too. */
+  const named = await admin.put("/api/profile", { ...FORM, username: "kestrel_ops", password: "Kestrel7!Wombat-Hq", confirm_password: "Kestrel7!Wombat-Hq" });
+  assert.equal(named.status, 400);
+  assert.equal(named.body.message, personal);
+  assert.equal(named.body.data.field, "password");
+  assert.deepEqual(writes(), [], "a refused password writes nothing, to the sign-in service or to dtm_user");
+  for (const ok of [PASSWORD, BLOCK.repeat(8)]) {
     const res = await admin.put("/api/profile", { ...FORM, password: ok, confirm_password: ok });
     assert.equal(res.status, 200, `${ok.length} characters: ${res.body.message}`);
   }
+});
+
+test("a password chosen under the older, shorter rule still signs in: the rule is only for a NEW password", async () => {
+  /* The sign-in stub accepts the two-character "pw"; as() signs in with it and would fail here if sign-in applied the new rule. */
+  const admin = await as(1, { code: true });
+  assert.equal((await admin.get("/api/profile")).status, 200);
 });
 
 test("with the code: the sign-in service first (surname, mobile, password), then dtm_user's masked copies; the log never holds the password or a real value", async () => {
@@ -286,7 +313,7 @@ test("with the code: the sign-in service first (surname, mobile, password), then
   assert.deepEqual(calls.find((c) => c.name === "main").fields, { lastname: "S*****", mobile: "04******32", countrycode: "AU" });
   const logRow = db.tables.ActivityLog.at(-1);
   const everything = JSON.stringify(logRow);
-  assert.doesNotMatch(everything, /Abcde1!x|Sharma|0498765432|Arora|0412345678/, "no password and no real value in dtm_log");
+  assert.doesNotMatch(everything, /Brisk7!Wombat-Hq|Sharma|0498765432|Arora|0412345678/, "no password and no real value in dtm_log");
   assert.match(logRow.description, /Password/);
 });
 

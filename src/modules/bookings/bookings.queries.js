@@ -10,6 +10,7 @@
 //   isinvitation '1' = the guest invited friends; ref_id > 0 = a friend's booking
 //                joining booking ref_id (its code ends in B)
 //   dtm_review / dtm_booking_dog / dtm_booking_log key on the booking ROW id.
+const { SYNCED_SQL } = require("../finance/finance.provider-sync");
 const { sequelize } = require("../../bootstrap/database");
 const { scopeHostRows } = require("./bookings.host-rows");
 const { STATES } = require("../dashboard/dashboard.helper");
@@ -325,8 +326,34 @@ const queries = {
 
   /* ---- one booking ---- */
 
+  /**
+   * Reads what went through a payment provider for one booking and the fee the SS Bank sync recorded for it.
+   * The fee counts only while the sync's own record still matches the payment (the same rule SS Bank uses).
+   *
+   * @param {number} id - The booking row id.
+   * @returns {Promise<{external_cents: number, fee_cents: number|null}|null>} The amounts in cents; a null fee
+   *   when it is not synced yet; null when the booking does not exist or this database has no payment-fee fields.
+   */
+  async providerCharge(id) {
+    try {
+      const [row] = await select(
+        `SELECT ROUND(b.paid_from_other * 100) AS external_cents, CASE WHEN ${SYNCED_SQL} THEN b.ss_fee_cents END AS fee_cents
+           FROM dtm_booking b WHERE b.id = :id`,
+        { id },
+      );
+      return row ? { external_cents: Number(row.external_cents) || 0, fee_cents: row.fee_cents == null ? null : Number(row.fee_cents) } : null;
+    } catch (error) {
+      /* The payment-fee fields arrive with the SS Bank database update; before it there is no fee to show, and
+         that is not a fault. Every other error is a real one and is passed on. */
+      const code = error && error.original && error.original.code;
+      if (code === "ER_BAD_FIELD_ERROR" || /no such column/i.test(String(error && error.message))) return null;
+      throw error;
+    }
+  },
   async one(id) {
-    const [row] = await select(
+    /* The provider's charge rides on the record's own row (`provider_charge`), read beside it and not after it,
+       so the page waits no longer and the price summary can show the actual profit (client, 22 Dec 2026). */
+    const [[row], charge] = await Promise.all([select(
       `SELECT b.id, b.booking_id, b.space_id, b.space_name, b.space_address, b.space_owner_id, b.space_owner_name, b.booking_date, b.checkin_time,
               b.checkout_time, ${CLOCK_COLUMNS}, b.booking_status, b.user_id, b.user_name, b.gst, b.sniffspace_fee, b.dog_fee, b.service_fee,
               b.sub_total, b.total_price, b.transcation_id, b.payment_intent, b.booking_created_dt, b.comment, b.payment_method,
@@ -340,8 +367,8 @@ const queries = {
               CASE WHEN location.is_deleted IS NULL THEN location.id END AS space_exists
          FROM dtm_booking b ${CLOCK_JOINS} WHERE b.id = :id`,
       { id },
-    );
-    return row || null;
+    ), queries.providerCharge(id)]);
+    return row ? { ...row, provider_charge: charge } : null;
   },
 
   clockRecord: async (id) => (await select(`SELECT b.id, b.booking_id, b.user_id, b.space_id, b.space_owner_id, ${CLOCK_COLUMNS}

@@ -52,7 +52,7 @@ function bookingZone(raw) {
   if (OFFSET_NAMES.has(minutes)) return OFFSET_NAMES.get(minutes);
   if (Math.abs(minutes) > 840) return "Unknown timezone";
   const abs = Math.abs(minutes);
-  return minutes ? `UTC${minutes < 0 ? "?" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}` : "UTC";
+  return minutes ? `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}` : "UTC";
 }
 
 const LOG_WORDS = Object.freeze({ 0: "Started", 1: "Booked", 2: "Payment cancelled", 3: "Cancelled", 4: "Completed" });
@@ -335,7 +335,8 @@ const getOne = async (id, revealed = false, pagedHistory = false) => {
     guest: guest && { ...guest, mobile: real(b.user_id) ? real(b.user_id).mobile || null : null },
     host: host && { ...host, mobile: real(b.space_owner_id) ? real(b.space_owner_id).mobile || null : null },
     money: {
-      price_summary: require("./bookings.pricesummary").priceSummary(b, dogs),
+      /* With the provider's charge, so the summary also carries the actual profit (client, 22 Dec 2026). */
+      price_summary: require("./bookings.pricesummary").priceSummary(b, dogs, b.provider_charge),
       booking_amount_cents: total - cents(b.service_fee),
       total_payable_cents: total - (Number(b.discount_id) ? discount : 0),
       /* Who pays for a coupon (discount_liability 1 = the platform, 2 = the host's earnings). Every booking carries a

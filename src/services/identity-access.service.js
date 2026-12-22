@@ -80,7 +80,38 @@ const revoke = (authId) => {
 /** The window shown to the admin: 29 minutes. */
 const revealMinutes = () => Math.floor(WINDOW_MS / 60000);
 
-/** Tests only. */
-const _reset = () => granted.clear();
+/* Asking for a NEW code ("start"): at most MAX_STARTS per session in START_WINDOW_MS. Without it every start gave 5 fresh
+   guesses and a fresh email, so a stolen session token could keep guessing and flood the admin's inbox. In this process only. */
+const START_WINDOW_MS = 10 * 60 * 1000;
+const MAX_STARTS = 5;
+/** sessionAuthId -> epoch ms of each recent ask for a new code */
+const starts = new Map();
 
-module.exports = { state, isRevealed, grant, credentials, touch, revoke, revealMinutes, WINDOW_MS, _reset };
+/**
+ * Counts one ask for a new code against this session.
+ *
+ * @param {number|string} authId - The signed-in session's id.
+ * @returns {boolean} False when the session has already asked MAX_STARTS times in the window.
+ */
+const allowStart = (authId) => {
+  const key = keyOf(authId);
+  if (!key) return false;
+  const now = Date.now();
+  for (const [k, list] of starts) {
+    const live = list.filter((t) => now - t < START_WINDOW_MS);
+    if (live.length) starts.set(k, live);
+    else starts.delete(k);
+  }
+  const mine = starts.get(key) || [];
+  if (mine.length >= MAX_STARTS) return false;
+  starts.set(key, [...mine, now]);
+  return true;
+};
+
+/** Tests only. */
+const _reset = () => {
+  granted.clear();
+  starts.clear();
+};
+
+module.exports = { state, isRevealed, grant, credentials, touch, revoke, revealMinutes, allowStart, WINDOW_MS, _reset };

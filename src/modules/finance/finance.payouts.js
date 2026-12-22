@@ -15,6 +15,7 @@ const { spaceTime } = require("../../helpers/space-time.helper");
 const { bookingContexts } = require("./finance.booking-context");
 const { identity } = require("../../services/identity.service");
 const { ok, fail, hint, cents, dollars, insertIdOf, affectedOf, Refused, monthWindow, isFuture, fingerprint, isoOf, siteWallIso } = require("./finance.helper");
+const { bankChange, maskedBank } = require("./finance.bank-change");
 const { numberMatches, cleanSearch, wordsWithPeople, anywhere, isNumber } = require("../../helpers/search.helper");
 const invoice = require("./invoice/invoice.file");
 const mail = require("./finance.payout-mail");
@@ -71,7 +72,7 @@ const hostsInfo = async (ids, revealed = false) => {
   const [rows] = await sequelize.query(
     `SELECT ${hint()} u.id, u.firstname, u.lastname AS masked_lastname, u.email AS masked_email, u.mobile AS masked_mobile, u.accountid,
             (SELECT GROUP_CONCAT(s.name ORDER BY s.id SEPARATOR ', ') FROM dtm_spaces s WHERE s.userid = u.id) AS spaces,
-            w.id AS bank_id, w.created_date AS bank_created, w.updated_date AS bank_updated
+            w.id AS bank_id, w.created_date AS bank_created, w.updated_date AS bank_updated, w.display_data AS bank_display
        FROM dtm_user u
        LEFT JOIN dtm_customer_withdraw_methods w ON w.id = (SELECT MIN(w2.id) FROM dtm_customer_withdraw_methods w2 WHERE w2.userid = u.id AND w2.is_default = '1')
       WHERE u.id IN (:ids)`,
@@ -80,14 +81,12 @@ const hostsInfo = async (ids, revealed = false) => {
   /* CHANGE-2820 - real surname / email / mobile only after the access code; the main table's masked copies otherwise. */
   const found = revealed ? await identity.lookup(ids) : null;
   const real = (id) => (revealed && found && found.ok ? found.byId.get(Number(id)) : null);
-  const now = Date.now();
+  const now = new Date();
   const byId = new Map(
     rows.map((r) => {
       const who = real(r.id);
-      const updated = isoOf(r.bank_updated);
-      const created = isoOf(r.bank_created);
       /* The old page flagged "Bank details updated" for a month after a change: a reason to check before paying. */
-      const changedRecently = Boolean(updated && created && updated !== created && now - Date.parse(updated) < 31 * 24 * 3600 * 1000);
+      const change = r.bank_id ? bankChange(r.bank_created, r.bank_updated, now) : { changed: false, changed_at: null };
       return [
         Number(r.id),
         {
@@ -100,7 +99,7 @@ const hostsInfo = async (ids, revealed = false) => {
           identity: !revealed ? "masked" : !found || !found.ok ? "unavailable" : who ? "ok" : "missing",
           account_no: r.accountid === null || r.accountid === undefined ? "" : String(r.accountid),
           spaces: r.spaces ? String(r.spaces) : "",
-          bank: { on_file: Boolean(r.bank_id), changed_recently: changedRecently, changed_at: changedRecently ? updated : null },
+          bank: { on_file: Boolean(r.bank_id), changed_recently: change.changed, changed_at: change.changed_at, masked: r.bank_id ? maskedBank(r.bank_display) : null },
         },
       ];
     }),

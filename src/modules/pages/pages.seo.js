@@ -17,6 +17,18 @@ const limits = Object.freeze({
   twitter_description: 500,
 });
 const keys = Object.keys(limits);
+/* The name each field has on the admin's SEO panel, so a refusal reads like the screen and never like the code. */
+const names = Object.freeze({
+  title: "Page title",
+  description: "Search description",
+  canonical: "Canonical address",
+  og_title: "Sharing title",
+  og_description: "Sharing description",
+  og_image: "Sharing picture",
+  twitter_title: "X card title",
+  twitter_description: "X card description",
+});
+const ADDRESS_FORM = "as a site path starting with /, or a full link starting with https://.";
 const columns = "title, description, canonical, og_title, og_description, og_image, twitter_title, twitter_description";
 
 /** Accepts ordinary public addresses and site-relative page or sharing picture addresses. */
@@ -40,7 +52,17 @@ const fields = Object.fromEntries(
       .max(limits[key])
       .pattern(/^[^<>]*$/);
     if (key === "canonical" || key === "og_image") rule = rule.custom(publicAddress);
-    return [key, rule.required()];
+    // Joi's own wording names the code's field and prints the pattern, which an admin cannot act on.
+    return [
+      key,
+      rule.required().messages({
+        "string.base": names[key] + " must be text.",
+        "any.required": names[key] + " must be text.",
+        "string.max": names[key] + " can have up to " + limits[key] + " characters.",
+        "string.pattern.base": names[key] + " cannot include < or >.",
+        "any.invalid": "Enter the " + names[key].toLowerCase() + " " + ADDRESS_FORM,
+      }),
+    ];
   }),
 );
 const body = Joi.object({

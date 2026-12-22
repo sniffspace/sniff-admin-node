@@ -135,4 +135,21 @@ const endSession = async (authId) => {
   await models.UserAuth.update({ islogout: 1, logout_time: siteNow() }, { where: { id: authId } });
 };
 
-module.exports = { KEY_PREFIX, storedKey, isAdminRole, adminEligibility, signInEligibility, loadRoleWithPermissions, issueSession, resolveSession, endSession, initials };
+/**
+ * Ends every OTHER open admin session of one account (a new password: a session someone else holds must
+ * not outlive it). Only this admin's own sessions are touched - never the sign-in page's rows.
+ *
+ * @param {number} userId - The admin whose sessions end.
+ * @param {number} keepAuthId - The session that stays open (the one making the change).
+ * @returns {Promise<number[]>} The ids of the sessions that were ended.
+ */
+const endOtherSessions = async (userId, keepAuthId) => {
+  const open = await models.UserAuth.findAll({ where: { user_id: userId, islogout: 0 }, attributes: ["id", "twofa_key"], raw: true });
+  const ids = open
+    .filter((r) => String(r.twofa_key || "").startsWith(KEY_PREFIX) && Number(r.id) !== Number(keepAuthId))
+    .map((r) => r.id);
+  if (ids.length) await models.UserAuth.update({ islogout: 1, logout_time: siteNow() }, { where: { id: ids } });
+  return ids;
+};
+
+module.exports = { KEY_PREFIX, storedKey, isAdminRole, adminEligibility, signInEligibility, loadRoleWithPermissions, issueSession, resolveSession, endSession, endOtherSessions, initials };

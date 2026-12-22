@@ -295,6 +295,34 @@ test("no access code yet, or its window ended: first name, surname and mobile wa
   }
 });
 
+/* Found 22 Dec 2026: an account that never finished signing up has no first name. The form holds that
+   field locked until the access code, so "Please enter the first name." stopped every save of the other
+   details. An unchanged empty name now passes; a stored name still cannot be emptied. */
+test("an account stored with no first name: its other details save and the name stays empty; a stored name cannot be emptied", async () => {
+  const { lastname: _l, mobile: _m, ...localOnly } = FORM;
+  identity.lookup = async () => ({ ok: false, reason: "locked" });
+  row.firstname = "";
+  let res = await put({ ...localOnly, firstname: "", state: "VIC" });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const main = calls.find((c) => c.name === "main");
+  assert.equal(main.fields.state, "VIC");
+  assert.ok(!("firstname" in main.fields), "the empty first name is not written again");
+  assert.ok(!names().includes("laravel"), "the sign-in service is not touched");
+
+  row.firstname = "Sarah";
+  calls = [];
+  res = await put({ ...localOnly, firstname: "", state: "VIC" });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.message, "Please enter the first name.");
+  assert.equal(res.body.data.field, "firstname");
+  assert.deepEqual(calls, [], "refused before anything is written");
+
+  row.firstname = null;
+  calls = [];
+  res = await put({ ...localOnly, firstname: "   ", state: "VIC" });
+  assert.equal(res.status, 200, "a stored NULL name and typed spaces are the same empty name");
+});
+
 test("the main save fails after Laravel was written: Laravel is put back, the answer says nothing changed", async () => {
   failMain = true;
   const res = await put({ ...FORM, lastname: "Nguyen" });

@@ -3,7 +3,7 @@
 // cleanly on SIGTERM/SIGINT so a deploy never cuts a request in half.
 require("dotenv").config({ path: require("./config/paths").ENV_FILE });
 
-const { assertNodeEnv, assertRequiredKeys, positiveInt, adminPort } = require("./config/env");
+const { assertNodeEnv, assertRequiredKeys, positiveInt, adminPort, listenProblem } = require("./config/env");
 
 async function start() {
   const nodeEnv = assertNodeEnv();
@@ -21,6 +21,13 @@ async function start() {
   server.requestTimeout = positiveInt(process.env.SERVER_REQUEST_TIMEOUT_MS, 60 * 1000);
   server.headersTimeout = positiveInt(process.env.SERVER_HEADERS_TIMEOUT_MS, 65 * 1000);
   server.keepAliveTimeout = positiveInt(process.env.SERVER_KEEPALIVE_TIMEOUT_MS, 5 * 1000);
+
+  /* A listen failure is a start-up problem, not a crash: say which port and what to do about it,
+     instead of letting the "error" event reach the uncaught handler as a Node stack. */
+  server.on("error", (error) => {
+    console.error(listenProblem(error, port));
+    process.exit(1);
+  });
 
   server.listen(port, () => {
     console.log(`[admin-api] ${nodeEnv} listening on port ${port}`);

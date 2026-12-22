@@ -84,7 +84,34 @@ test("admin creation checks the role again in the transaction and returns just t
   assert.equal(options.kind, "admin");
   assert.equal((await options.authoriseRole(1, actor, { LOCK: { UPDATE: "UPDATE" } })).code, 403);
   admin.permissions = PERMISSIONS;
-  await post("/new", { ...body, roll_id: 1, password: "A".repeat(128), lastname: "x".repeat(50) }).expect(201);
+  await post("/new", { ...body, roll_id: 1, password: "Kq7!Zm2#Xw9$Rt4%".repeat(8), lastname: "x".repeat(50) }).expect(201);
+});
+
+test("a new admin's password follows the 16-character rule and is refused in plain words before anything is created (owner, 22 Dec 2026)", async () => {
+  const mix = "Password must have at least one uppercase letter, one lowercase letter, one digit and one special character.";
+  const personal = "Password cannot contain the account's name or email address.";
+  const refused = [
+    ["Example-Only-12", "Password must have at least 16 characters."],
+    ["x".repeat(16), mix],
+    ["example-only-123", mix],
+    ["Example-Only-One", mix],
+    ["Example-Only-1234", "Password cannot contain four characters in a row in order, such as 1234 or abcd."],
+    ["Example-Onnnly-12", "Password cannot use the same character three or more times in a row."],
+    ["Example Only-1234", "Spaces and other invisible characters are not allowed in the password."],
+    ["Welcome-Only-123x", "Password cannot contain an easy word such as “password”, “admin” or “qwerty”."],
+    /* The new person's own words: first name Anne-Marie, surname O'Neill, email new.admin@example.test. */
+    ["Anne-Wombat7!Hq#x", personal],
+    ["Brisk7!Neill-Hq#x", personal],
+    [`${"Kq7!Zm2#Xw9$Rt4%".repeat(8)}A`, "Password can be up to 128 characters."],
+  ];
+  for (const [password, message] of refused) {
+    const res = await post("/new", { ...body, password }).expect(400);
+    assert.equal(res.body.message, message, password);
+    assert.equal(res.body.data.field, "password", password);
+  }
+  const missing = await post("/new", { ...body, password: undefined }).expect(400);
+  assert.equal(missing.body.message, "Please enter a password.");
+  assert.equal(provisioning.provisionAccount.mock.callCount(), 0);
 });
 
 test("picker filters unverified accounts and uses the session identity access window", async () => {

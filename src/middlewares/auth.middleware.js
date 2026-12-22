@@ -23,6 +23,9 @@ const bearer = (req) => {
 };
 
 const requireAdmin = async (req, res, next) => {
+  /* Already checked earlier in this same request (app.js runs it before the large-body parsers): do not read the
+     database a second time. Only this function ever sets req.adminResolved. */
+  if (req.adminResolved === true) return next();
   const token = bearer(req);
   if (!token) return response.error(res, MESSAGES.missing, 401, "login_token");
   const resolved = await session.resolveSession(token);
@@ -33,6 +36,7 @@ const requireAdmin = async (req, res, next) => {
   req.admin = resolved.admin;
   req.adminUser = resolved.user;
   req.adminAuthId = resolved.authId;
+  req.adminResolved = true;
   /* The identity reads of this request use this session's own access-code token (identity.service). */
   return requestContext.run({ adminId: resolved.admin.id, authId: resolved.authId }, next);
 };

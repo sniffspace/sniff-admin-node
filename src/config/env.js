@@ -87,6 +87,31 @@ const positiveInt = (value, fallback) => {
  */
 const adminPort = () => positiveInt(process.env.PORT, 3004);
 
+/**
+ * Explains why the server could not open its port, in words an operator can act on. Without this the
+ * HTTP server's own "error" event reaches the uncaught handler, which prints a Node stack and exits -
+ * so a second copy of the API (nodemon restarting while another copy already holds the port) looked
+ * like "[nodemon] app crashed" with no stated reason, while every admin screen answered
+ * "Something went wrong".
+ *
+ * @param {NodeJS.ErrnoException|null|undefined} error - The error the HTTP server emitted.
+ * @param {number} port - The port the server tried to open.
+ * @returns {string} The single line to print before exiting.
+ */
+const listenProblem = (error, port) => {
+  const code = error && error.code;
+  if (code === "EADDRINUSE") {
+    return `[admin-api] port ${port} is already in use - another copy of the admin API is still running. `
+      + `Stop that one (or set PORT in .env to a free port) and start again.`;
+  }
+  if (code === "EACCES") {
+    return `[admin-api] port ${port} is not allowed for this user - opening it needs extra rights. `
+      + `Set PORT in .env to a port above 1024.`;
+  }
+  const detail = error && error.message ? error.message : String(error);
+  return `[admin-api] could not open port ${port}: ${detail}`;
+};
+
 module.exports = {
   NODE_ENVS,
   REQUIRED_KEYS,
@@ -99,4 +124,5 @@ module.exports = {
   isTest,
   positiveInt,
   adminPort,
+  listenProblem,
 };

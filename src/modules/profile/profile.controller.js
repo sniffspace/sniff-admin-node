@@ -5,7 +5,7 @@ const identityAccess = require("../../services/identity-access.service");
 const helper = require("./profile.helper");
 
 const answer = (res, r) => (r.status === "1" ? response.success(res, r.message, r.type, r.data) : response.error(res, r.message, r.code, r.type, r.data));
-const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser });
+const actor = (req) => ({ id: req.admin.id, role: req.admin.role, user: req.adminUser, authId: req.adminAuthId });
 const revealed = (req) => identityAccess.isRevealed(req.adminAuthId);
 
 // GET /

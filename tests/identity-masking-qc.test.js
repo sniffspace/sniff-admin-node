@@ -59,7 +59,7 @@ let bankArgs;
 let sentCodes;
 let fakeAccess;
 const saved = {};
-const STUBS = ["list", "one", "counts", "count", "bankAccounts", "walletBalanceCents", "exportChunk"];
+const STUBS = ["list", "one", "counts", "count", "bankAccounts", "walletBalanceCents", "guestWalletCents", "exportChunk"];
 
 beforeEach(() => {
   authHelper.resetLockouts();
@@ -75,6 +75,7 @@ beforeEach(() => {
   queries.list = async () => ({ rows: [customerRow()], total: 1 });
   queries.one = async (id) => (id === 501 ? customerRow() : id === 1 ? { id: 1, access_level: "all" } : null);
   queries.counts = async () => ({});
+  queries.guestWalletCents = async () => 0;
   queries.count = async () => 1;
   queries.exportChunk = async (filters, { afterId }) => (afterId ? [] : [customerRow()]);
   queries.bankAccounts = async () => [{ id: 31, method_code: "bank", is_default: "1", created_date: null, display_data: JSON.stringify({ account_number: "******5678" }) }];

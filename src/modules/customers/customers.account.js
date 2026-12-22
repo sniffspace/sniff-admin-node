@@ -30,9 +30,68 @@ const customerOr404 = async (id) => {
   return u && u.access_level === "front" ? u : null;
 };
 
-/* "iPhone 15 (iOS)" / "Chrome on Windows" / "Unknown device" from what the app recorded. */
+/**
+ * Reads what the app recorded about a device (its browser and system). The column is JSON, and text on some servers.
+ *
+ * @param {object|string|null} value - The stored details.
+ * @returns {object} The details, or an empty object when there are none or they cannot be read.
+ */
+const metaOf = (value) => {
+  if (!value) return {};
+  if (typeof value === "object") return Array.isArray(value) ? {} : value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+/* The device sent these words itself, so they are cut and stripped of markup before they are shown. */
+const shortText = (value) => String(value ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 40);
+
+/* Android and iPhone come first: their user agents also name Linux and Mac. "Darwin" must not read as Windows. */
+const SYSTEMS = [[/android/i, "Android"], [/iphone/i, "iPhone"], [/ipad/i, "iPad"], [/\bwin(32|64|dows)?\b/i, "Windows"], [/mac/i, "macOS"], [/cros/i, "ChromeOS"], [/linux/i, "Linux"]];
+
+/**
+ * Names the system a browser runs on, from the browser's own platform word or its user agent.
+ *
+ * @param {object} meta - What the app recorded about the device.
+ * @returns {string} "Windows", "macOS", "Android" and so on; empty when it cannot be told.
+ */
+const systemOf = (meta) => {
+  for (const source of [meta.browser_platform, meta.browser_user_agent]) {
+    const found = source && SYSTEMS.find(([pattern]) => pattern.test(String(source)));
+    if (found) return found[1];
+  }
+  return "";
+};
+
+/**
+ * Says whether a session is on the website or in the phone app, by the app's own rule (its Security Settings).
+ *
+ * @param {object} s - The session row with its device columns.
+ * @returns {"web"|"app"} Where the person is signed in.
+ */
+const kindOf = (s) => (metaOf(s.device_meta).browser_name || /web|browser/i.test(`${s.device_name || ""} ${s.platform || ""} ${s.model_name || ""}`) ? "web" : "app");
+
+/**
+ * Names a session's device: the person's own name for it, then "Chrome 142 on Windows" for a website session
+ * whose browser the app recorded (owner, 22 Dec 2026: two sessions both called "Web Browser" could not be told
+ * apart), then the device or model with its platform.
+ *
+ * @param {object} s - The session row with its device columns.
+ * @returns {string} The name shown on the screen and in the log.
+ */
 const deviceLabel = (s) => {
   if (s.nickname) return s.nickname;
+  const meta = metaOf(s.device_meta);
+  const browser = shortText(meta.browser_name);
+  if (browser) {
+    const version = /^\d{1,4}/.exec(String(meta.browser_version ?? ""));
+    const system = systemOf(meta);
+    return `${browser}${version ? ` ${version[0]}` : ""}${system ? ` on ${system}` : ""}`;
+  }
   const name = s.device_name || s.model_name || "";
   const platform = s.platform || s.device_type || "";
   if (name && platform && !name.toLowerCase().includes(platform.toLowerCase())) return `${name} (${platform})`;
@@ -47,6 +106,7 @@ const sessions = async (id) => {
     return {
       id: Number(s.id),
       device: deviceLabel(s),
+      kind: kindOf(s),
       device_ref: s.device_uid ? `…${String(s.device_uid).slice(-6)}` : "",
       active: Boolean(expires && expires.getTime() > now),
       last_active_at: sydney(s.last_active_at),

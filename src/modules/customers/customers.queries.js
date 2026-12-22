@@ -293,6 +293,17 @@ const queries = {
   },
 
   /** The host's wallet: the balance on their latest dtm_transaction row (index (userid, id)). */
+  /**
+   * The guest wallet balance: the newest row of the guest ledger, as the old admin's "Guest Wallet" reads it.
+   *
+   * @param {number} id - The user id.
+   * @returns {Promise<number>} The balance in cents; 0 when the person has no guest ledger row.
+   */
+  async guestWalletCents(id) {
+    const [row] = await select("SELECT ROUND(t.balance * 100) AS cents FROM dtm_dog_transaction t WHERE t.userid = :id ORDER BY t.id DESC LIMIT 1", { id });
+    return row ? Number(row.cents) || 0 : 0;
+  },
+
   async walletBalanceCents(id) {
     const [row] = await select("SELECT ROUND(t.balance * 100) AS cents FROM dtm_transaction t WHERE t.userid = :id ORDER BY t.id DESC LIMIT 1", { id });
     return row ? Number(row.cents) || 0 : 0;
@@ -435,7 +446,7 @@ const queries = {
   /** Every app sign-in of this person, with the device it belongs to (index (user_id, device_uid) on both tables). */
   async sessions(id) {
     return select(
-      `SELECT t.id, t.device_uid, t.expires_at, d.device_name, d.nickname, d.platform, d.device_type, d.model_name, d.last_active_at, d.createdAt AS first_seen
+      `SELECT t.id, t.device_uid, t.expires_at, d.device_name, d.nickname, d.platform, d.device_type, d.model_name, d.device_meta, d.last_active_at, d.createdAt AS first_seen
          FROM dtm_login_tokens t
          LEFT JOIN dtm_devices d ON d.user_id = t.user_id AND d.device_uid = t.device_uid
         WHERE t.user_id = :id

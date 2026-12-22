@@ -120,7 +120,7 @@ async function one(id, revealed = false) {
   return ok('Coupon', 'coupon', { ...summary(r, siteNow().slice(0, 10), revealed), users: users.map((x) => Number(x.id)), spaces: spaces.map((x) => Number(x.id)) });
 }
 async function validateScope(body) {
-  for (const [kind, ids, table] of [['customer', body.users, 'dtm_user'], ['space', body.spaces, 'dtm_space']]) {
+  for (const [kind, ids, table] of [['customer', body.users, 'dtm_user'], ['space', body.spaces, 'dtm_spaces']]) {
     if (!ids.length) continue;
     const column = kind === 'space' ? 'id' : 'id';
     const rows = await select(`SELECT ${column} AS id FROM ${table} WHERE ${column} IN (:ids)`, { ids });

@@ -29,8 +29,33 @@ function discountLabel(b) {
   return "Discount";
 }
 
-/** Builds the customer payment breakdown and the host earnings from the booking's recorded charges. */
-function priceSummary(b, dogs) {
+/**
+ * Works out the actual profit on a booking: SniffSpace's fees less what the payment provider charged
+ * (client, 22 Dec 2026: "(Sniffspace fees + Service Fees) - payment provider charges").
+ *
+ * @param {number} feesCents - The commission plus the guest booking fee, in cents.
+ * @param {{external_cents: number, fee_cents: number|null}|null} charge - What went through a payment provider and
+ *   the fee the SS Bank sync recorded for it; null when this database has no payment-fee fields.
+ * @returns {{state: string, provider_fee_cents: number|null, profit_cents: number|null}} The provider's charge and
+ *   the profit. Both stay null until the fee is known, so the screen never shows a guess.
+ */
+function profitOf(feesCents, charge) {
+  if (!charge) return { state: "unavailable", provider_fee_cents: null, profit_cents: null };
+  if (!(charge.external_cents > 0)) return { state: "none", provider_fee_cents: 0, profit_cents: feesCents };
+  if (charge.fee_cents == null) return { state: "pending", provider_fee_cents: null, profit_cents: null };
+  return { state: "synced", provider_fee_cents: charge.fee_cents, profit_cents: feesCents - charge.fee_cents };
+}
+
+/**
+ * Builds the customer payment breakdown and the host earnings from the booking's recorded charges.
+ *
+ * @param {object} b - The booking row.
+ * @param {object[]} dogs - The booking's dogs with their recorded cost.
+ * @param {{external_cents: number, fee_cents: number|null}|null} [charge] - The payment provider's charge, passed
+ *   only by the booking's own page; when it is passed (even as null) the summary also carries `profit`.
+ * @returns {object} The price summary.
+ */
+function priceSummary(b, dogs, charge) {
   const invited = Number(b.ref_id) > 0;
   const length = duration(b);
   const rows = dogs.map((dog,i) => ({
@@ -62,6 +87,7 @@ function priceSummary(b, dogs) {
       guest_fee_cents: service,
       total_cents: commission + service,
     },
+    ...(charge === undefined ? {} : { profit: profitOf(commission + service, charge) }),
   };
 }
 module.exports = { priceSummary };

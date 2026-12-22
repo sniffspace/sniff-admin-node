@@ -76,7 +76,7 @@ const tries = new Map();
 const trackOf = (cid) => {
   const now = Date.now();
   for (const [k, t] of tries) if (t.until <= now) tries.delete(k);
-  if (!tries.has(cid)) tries.set(cid, { wrong: 0, used: false, until: now + CHALLENGE_TTL_SECONDS * 1000 });
+  if (!tries.has(cid)) tries.set(cid, { wrong: 0, resends: 0, used: false, until: now + CHALLENGE_TTL_SECONDS * 1000 });
   return tries.get(cid);
 };
 
@@ -131,6 +131,7 @@ const current = async (actor) => {
 /** "Show real details" was clicked. Already open -> nothing is sent, as myAdmin behaves. */
 const start = async (actor) => {
   if (access.isRevealed(actor.authId)) return ok(MSG.alreadyOpen, "identity_access", openState(actor.authId));
+  if (!access.allowStart(actor.authId)) return fail(429, "code_request_limit", MSG.resendLimit);
   const asked = await askForCode(actor);
   if (asked.result !== "code_sent") return noCode(asked, actor);
   return codeRequired(actor, { cid: crypto.randomUUID(), otpId: asked.otpId, resends: 0 });
@@ -181,12 +182,18 @@ const resend = async ({ challenge_id: challengeId }, actor) => {
   if (access.isRevealed(actor.authId)) return ok(MSG.alreadyOpen, "identity_access", openState(actor.authId));
   const waited = Math.floor((Date.now() - Number(claims.sentAt)) / 1000);
   if (waited < RESEND_COOLDOWN_SECONDS) return fail(429, "resend_wait", MSG.resendWait(RESEND_COOLDOWN_SECONDS - waited), { resend_after_seconds: RESEND_COOLDOWN_SECONDS - waited });
-  if (Number(claims.resends) >= MAX_RESENDS) return fail(429, "resend_limit", MSG.resendLimit);
+  /* The count also lives here, not only in the signed challenge: an old challenge replayed must not restart it. */
+  const track = trackOf(claims.cid);
+  if (Number(claims.resends) >= MAX_RESENDS || track.resends >= MAX_RESENDS) return fail(429, "resend_limit", MSG.resendLimit);
+  track.resends += 1;
 
   let asked = await laravel.resendAccessCode({ adminId: actor.id, otpId: claims.otp });
   /* Laravel only re-sends while the last code is still valid; after that, a fresh one. */
   if (asked.result === "expired") asked = await askForCode(actor);
-  if (asked.result !== "sent" && asked.result !== "code_sent") return noCode(asked, actor);
+  if (asked.result !== "sent" && asked.result !== "code_sent") {
+    track.resends -= 1; // nothing was mailed, so it does not count
+    return noCode(asked, actor);
+  }
   return codeRequired(actor, { cid: claims.cid, otpId: asked.otpId, resends: Number(claims.resends) + 1 });
 };
 

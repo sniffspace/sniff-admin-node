@@ -1,4 +1,5 @@
 const Joi = require("joi");
+const { newPasswordRule } = require("../../helpers/password-policy.helper");
 const { PERMISSIONS } = require("../../config/permissions");
 const { listQuerySchema, searchField } = require("../../helpers/pagination.helper");
 const { ADMIN_SORTS } = require("./access.helper");
@@ -71,8 +72,6 @@ module.exports = {
     firstname: nameRule("First name", true),
     lastname: nameRule("Surname", true),
     roll_id: id.messages({ "*": "Choose an admin role." }),
-    password: Joi.string().min(12).max(128).pattern(/^\S(?:.*\S)$/).required().messages({
-      "*": "Enter a password of 12 to 128 characters without spaces at either end.",
-    }),
+    password: newPasswordRule({ personal: (form) => [form.firstname, form.lastname, form.email] }),
   }),
 };

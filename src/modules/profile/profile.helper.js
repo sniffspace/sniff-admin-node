@@ -12,6 +12,9 @@ const { queries } = require("./profile.queries");
 const { RULE_LIMITS } = require("./profile.validator");
 const { identity } = require("../../services/identity.service");
 const log = require("../../helpers/log.helper");
+const session = require("../auth/auth.session");
+const identityAccess = require("../../services/identity-access.service");
+const { passwordProblem } = require("../../helpers/password-policy.helper");
 const { normaliseMobile, sameNumber, mobileVariants, maskName, maskPhone } = require("../customers/customers.edit");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
@@ -44,7 +47,8 @@ const limits = async () => {
   try {
     for (const column of await queries.columns()) {
       const max = column.max === null || column.max === undefined ? null : Number(column.max);
-      if (max && out[column.name] !== undefined) out[column.name] = Math.min(out[column.name], max);
+      /* The password is never stored in dtm_user by this page (the sign-in service keeps a hash), so that column's size is not its limit. */
+      if (max && column.name !== "password" && out[column.name] !== undefined) out[column.name] = Math.min(out[column.name], max);
     }
     cachedLimits = out; // a schema does not change while the server runs
   } catch (error) {
@@ -185,6 +189,11 @@ const save = async (actor, body, revealed) => {
       if (mobile === "" && text(real.mobile)) return fail(400, "validation", "Please enter your mobile number.", { field: "mobile" });
       if (sameNumber(mobile, text(real.mobile)) === false) identityChanges.mobile = mobile;
     }
+    if (password) {
+      /* The form's rule saw only the form: here the admin's real surname and email are known as well. */
+      const problem = passwordProblem(password, [body.firstname, current.firstname, body.username, current.username, body.lastname, real.firstname, real.lastname, real.email]);
+      if (problem) return fail(400, "validation", problem, { field: "password" });
+    }
   }
   const toLaravel = Object.keys(identityChanges).length > 0 || password !== "";
   if (!localChanges.length && !toLaravel) return fail(400, "validation", "Nothing has changed.");
@@ -236,6 +245,16 @@ const save = async (actor, body, revealed) => {
         "server_error",
         putBack ? "The changes could not be saved. Nothing was changed. Try again." : `The changes could not be saved, and the sign-in service could not be put back. Please tell the developer (admin ${id}).`,
       );
+    }
+  }
+
+  /* A new password ends this admin's other open sessions (and their access-code windows): a session someone else
+     holds must not outlive it. Best effort - the password is already saved, so a failure here must not undo it. */
+  if (password) {
+    try {
+      for (const ended of await session.endOtherSessions(id, actor.authId)) identityAccess.revoke(ended);
+    } catch {
+      console.error("[profile] The admin's other sessions could not be ended after a password change.");
     }
   }
 

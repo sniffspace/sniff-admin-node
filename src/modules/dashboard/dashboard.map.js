@@ -57,7 +57,7 @@ function record(row, pinForSite) {
   const status = Number(row.isdraft) === 1 ? 'Draft' : Number(row.isactive) === 1 ? 'Active' : 'Inactive';
   return { id, title: String(row.name || 'Space ' + id), detail: 'Space ' + (row.reference || id) + ' · ' + status,
     pin_id: pinForSite.get(Number(row.site_id)) ?? null, locality: locality(row), address: listingAddress(row) || null,
-    address_label: 'Space address', venue: null, pin_note: null, href: '/spaces/' + id, action: 'Open space' };
+    address_label: 'Space address', venue: null, pin_note: null, href: '/spaces/' + id, action: 'View space' };
 }
 
 /**

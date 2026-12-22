@@ -84,7 +84,9 @@ const nameRule = (label, required) => {
 };
 
 const schema = Joi.object({
-  firstname: nameRule("First name", true),
+  /* Empty is let through here and judged in updateCustomer, which knows the stored name: an account that
+     never finished signing up has none, and its other details must still save (BUG-3632). */
+  firstname: nameRule("First name", true).allow(""),
   lastname: nameRule("Surname", false),
   mobile: Joi.string().trim().max(20).pattern(/^[0-9+\-\s()]*$/).allow("").messages({
     "string.max": "Phone number is too long.",
@@ -196,6 +198,8 @@ const updateCustomer = async (id, body, actor) => {
   const u = await queries.one(id);
   if (!u || u.access_level !== "front") return fail(404, "not_found", "That customer does not exist.");
   if (String(u.is_deleted) === "1") return fail(409, "deleted", "This account has been deleted, so it can no longer be edited.");
+  /* A stored first name cannot be emptied; an account stored without one keeps it until somebody types one. */
+  if (body.firstname === "" && String(u.firstname || "").trim() !== "") return fail(400, "validation", "Please enter the first name.", { field: "firstname" });
 
   const lookup = await identity.lookup([id], { exact: true }); // compare with what the store holds NOW
   const real = lookup.ok ? lookup.byId.get(Number(id)) : null;
