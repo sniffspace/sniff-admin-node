@@ -417,13 +417,13 @@ const markPaid = async (hostId, body, actor) => {
   await log.writeActivity({
     user: actor.user,
     logType: "Host Payout Marked Paid",
-    description: `${win.label} payout of $${dollars(d.amount_cents)} for host ${d.host_id} marked as paid by ${adminName}${body.reference ? ` (transfer reference ${body.reference})` : ""}: ${d.rows} row${d.rows === 1 ? "" : "s"} settled${d.amount_cents === 0 ? ", nothing to transfer (the debits were as large as the credits)" : ""}.`,
+    description: `${win.label} payout of $${dollars(d.amount_cents)} for host ${d.host_id} marked as paid by ${adminName}${body.reference ? ` (transfer reference ${body.reference})` : ""}: ${d.rows} row${d.rows === 1 ? "" : "s"} paid${d.amount_cents === 0 ? ", nothing to transfer (the debits were as large as the credits)" : ""}.`,
     newData: { host: d.host_id, month, year, amount: dollars(d.amount_cents), credits: dollars(d.credits_cents), debits: dollars(d.debits_cents), rows: d.rows, payout_row: d.payout_row, reference: body.reference || "", note: body.note || "" },
   }).catch((error) => console.error("[finance] payout log not written:", error.message));
   const made = await invoice.makeInvoice(d.host_id, month, year);
   const email = d.amount_cents > 0 ? await mail.sendPayoutEmail({ hostId: d.host_id, firstname: d.firstname, amountCents: d.amount_cents, invoiceUrl: made.made ? made.url : "" }) : { sent: false, skipped: true, reason: "nothing_transferred" };
   const parts = [
-    d.amount_cents > 0 ? `${win.label} is marked as paid: $${dollars(d.amount_cents)}.` : `${win.label} is settled: there was nothing to transfer (the debits were as large as the credits).`,
+    d.amount_cents > 0 ? `${win.label} is marked as paid: $${dollars(d.amount_cents)}.` : `${win.label} is marked as paid: there was nothing to transfer (the debits were as large as the credits).`,
     made.made ? "The invoice is made." : `The invoice could not be made: ${made.reason}`,
   ];
   return ok(parts.join(" "), "payout_marked_paid", {
