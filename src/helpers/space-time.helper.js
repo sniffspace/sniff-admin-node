@@ -75,4 +75,15 @@ function spaceTime(value, context, source = "utc") {
   return [...new Set(matches.map(({ utcMs }) => display(new Date(utcMs), context)).filter(Boolean))].join(" or ") || null;
 }
 
-module.exports = { spaceTime };
+/**
+ * Names a timezone that is only known as minutes from UTC.
+ *
+ * @param {number} minutes - The offset, negative behind UTC.
+ * @returns {string} The label, such as "UTC+09:30".
+ */
+const offsetLabel = (minutes) => {
+  const size = Math.abs(minutes);
+  return `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(size / 60)).padStart(2, "0")}:${String(size % 60).padStart(2, "0")}`;
+};
+
+module.exports = { spaceTime, offsetLabel };

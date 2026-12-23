@@ -15,13 +15,13 @@ module.exports = {
     status: Joi.string().valid('0', '1'), archived: Joi.string().valid('yes', 'no'),
     activity_from: day, activity_to: day, include_space_time: Joi.boolean(),
   }),
-  options: Joi.object({ search: searchField.pattern(/^[^<>]*$/), page: Joi.number().integer().min(1).max(100000).default(1), ids: Joi.string().trim().pattern(/^\d+(,\d+)*$/).max(5500) }),
+  options: Joi.object({ search: searchField.pattern(/^[^<>]*$/).messages({ 'string.pattern.base': 'The search cannot contain < or >.', 'string.max': 'Search text is too long (100 characters at most).' }), page: Joi.number().integer().min(1).max(100000).default(1), ids: Joi.string().trim().pattern(/^\d+(,\d+)*$/).max(5500).messages({ '*': 'Choose from the list.' }) }),
   export: Joi.object({ from: day, to: day }).custom((value, helpers) => value.from && value.to && value.from > value.to
     ? helpers.message('The end date must be on or after the start date.') : value),
   id: Joi.object({ id: id.required() }),
   messages: Joi.object({ page: Joi.number().integer().min(1).max(100000), per_page: Joi.number().integer().valid(25, 50, 100),
     include_space_time: Joi.boolean(), before_id: id, limit: Joi.number().integer().valid(25, 50, 100),
-    search: searchField.pattern(/^[^<>]*$/) }),
+    search: searchField.pattern(/^[^<>]*$/).messages({ 'string.pattern.base': 'The search cannot contain < or >.', 'string.max': 'Search text is too long (100 characters at most).' }) }),
   messageId: Joi.object({ id: id.required(), messageId: id.required() }),
   edit: Joi.object({ text: Joi.string().trim().min(1).max(2000).pattern(/^[^<>]*$/).required()
     .messages({ 'string.empty': 'Enter a message.', 'string.max': 'Messages can be up to 2000 characters.', 'string.pattern.base': 'Messages cannot contain < or >.' }) }),

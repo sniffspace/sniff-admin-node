@@ -14,6 +14,8 @@ const { showsReal, listIdentity, listIdentityNotice } = require("../../helpers/l
 const { firstNamesOf, nameFor } = require("../../helpers/stored-names.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
 const { spaceTime } = require("../../helpers/space-time.helper");
+const { queries } = require("./spaces.queries");
+const { entriesOf, textOf, weekWords, photoWords, PHOTO_COLUMNS, NAMED } = require("./spaces.history.words");
 
 const ok = (message, type, data) => ({ status: "1", code: 200, type, message, data });
 const fail = (code, type, message, data = null) => ({ status: "0", code, type, message, data });
@@ -37,12 +39,12 @@ const ROLES = Object.freeze({ host: "Host", guest: "Guest", system: "Admin" });
 const LABELS = Object.freeze({
   name: "Name",
   shortdesc: "Short description",
-  longdesc: "Description",
+  longdesc: "Long description",
   hourrate: "Price per hour",
   additional_price: "Price per extra dog",
   no_of_dogs_allowed: "Dogs included",
-  maxdogs: "Max dogs",
-  timeperbooking: "Max hours per booking",
+  maxdogs: "Max dogs per booking",
+  timeperbooking: "Max time per booking",
   isactive: "Switched on",
   isdraft: "Draft",
   address: "Address",
@@ -54,20 +56,33 @@ const LABELS = Object.freeze({
   fencing: "Fencing",
   fencingtype: "Fence type",
   fencingheight: "Fence height",
-  dog_size: "Dog sizes",
+  dog_size: "Dog sizes welcome",
+  escape_proof: "Fencing comment",
+  latitude: "Latitude",
+  longitude: "Longitude",
+  propertyotherpets: "Other pets on the property",
+  propertyotherpetsvisibility: "Pets visible to visitors",
+  propertyotherpetsdetails: "Pet details",
+  propertypeople: "People on the property",
+  propertypeoplevisibility: "People visible to visitors",
+  propertypeopledetails: "People details",
+  suranimals: "Animals around the property",
+  suranimalsdetails: "Surrounding animals details",
+  surpeople: "People around the property",
+  surpeopledetails: "Surrounding people details",
+  contactlessentry: "Contactless entry",
+  host_notification: "Host wants notice before a booking",
+  space_rules: "Space rules",
   activities: "Activities",
   amenities: "Amenities",
   thingstoconsider: "Things to consider",
   accessinstructions: "Access instructions",
   booking_instruction: "Booking instructions",
   photourls: "Photos",
-  photourls_aws: "Photos",
-  photothumb: "Photo thumbnails",
-  photothumb_aws: "Photo thumbnails",
-  gap_between_bookings: "Gap between bookings",
-  advance_booking_hours: "Advance booking hours",
+  gap_between_bookings: "Time between two bookings",
+  advance_booking_hours: "Book at least (hours ahead)",
   working_hours: "Opening hours",
-  special_working_hours: "Special dates",
+  special_working_hours: "Blocked dates",
   first_available_date: "First available date",
   status: "Status",
   avg_rating: "Rating",
@@ -85,10 +100,11 @@ const LABELS = Object.freeze({
   friday: "Open Friday",
   saturday: "Open Saturday",
 });
-const SKIP = new Set(["id", "created_date", "createddate", "createdAt", "updated_date", "updated_by", "location", "location_lat", "location_lng"]);
+/* Row keeping, and second copies of a column that is already shown (the thumbnails follow the photos). */
+const SKIP = new Set(["photothumb", "photothumb_aws", "dogsize", "id", "created_date", "createddate", "createdAt", "updated_date", "updated_by", "location", "location_lat", "location_lng"]);
 
 /* Stored codes read as words: flags as Yes / No, a review's status as Shown / Hidden, prices in dollars. */
-const YES_NO = new Set(["display_anonymous", "isactive", "isdraft", "contactlessentry", "propertyotherpets", "propertypeople", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]);
+const YES_NO = new Set(["display_anonymous", "isactive", "isdraft", "contactlessentry", "propertyotherpets", "propertyotherpetsvisibility", "propertypeople", "propertypeoplevisibility", "suranimals", "surpeople", "host_notification", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]);
 const MONEY = new Set(["hourrate", "additional_price"]);
 const word = (field, value) => {
   if (value === null || value === undefined || value === "") return value;
@@ -96,13 +112,16 @@ const word = (field, value) => {
   if (YES_NO.has(field) && (text === "1" || text === "0")) return text === "1" ? "Yes" : "No";
   if (field === "status" && (text === "1" || text === "0")) return text === "1" ? "Shown" : "Hidden";
   if (MONEY.has(field) && /^-?\d+(\.\d+)?$/.test(text)) return `$${Number(text).toFixed(2)}`;
-  return value;
+  return textOf(field, value);
 };
 
-const show = (value) => {
+/* An edit is there to be compared, so it keeps its whole text; a created or deleted row is only a summary. */
+const EDIT_CHARS = 5000;
+const SUMMARY_CHARS = 300;
+const show = (value, limit) => {
   if (value === null || value === undefined || value === "") return "";
   const text = typeof value === "object" ? JSON.stringify(value) : toDisplayText(value, { singleLine: true });
-  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
 };
 const NUMBER = /^-?\d+(\.\d+)?$/;
 /* "15.00" and 15 are the same price; a DECIMAL column reads back as text. */
@@ -124,8 +143,17 @@ const parse = (value) => {
   }
 };
 
-/** What changed, field by field, from the app's stored shapes ([{old,new}] | {new} | {old}). */
-const changesOf = (raw, space) => {
+const sameEntries = (a, b) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+
+/**
+ * What changed, field by field, from the app's stored shapes ([{old,new}] | {new} | {old}).
+ *
+ * @param {unknown} raw - The stored changes, as JSON or already read.
+ * @param {object|null} [space] - The space, to also give its local time for date columns.
+ * @param {Map<number, string>} [names] - The lookup choices by id.
+ * @returns {object[]} One entry per field: its label, both values in words, and the entries of a list.
+ */
+const changesOf = (raw, space, names = new Map()) => {
   const c = parse(raw);
   if (!c) return [];
   const pair = Array.isArray(c) ? c[0] || {} : c;
@@ -133,11 +161,37 @@ const changesOf = (raw, space) => {
   const after = pair.new && typeof pair.new === "object" ? pair.new : null;
   const keys = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])].filter((k) => !SKIP.has(k));
   const out = [];
+  const limit = before && after ? EDIT_CHARS : SUMMARY_CHARS;
+  let photosRead = false;
   for (const key of keys) {
     const from = before ? before[key] : undefined;
     const to = after ? after[key] : undefined;
+    if (PHOTO_COLUMNS.includes(key)) {
+      const photos = photosRead ? null : photoWords(before, after);
+      photosRead = true;
+      if (photos) out.push({ field: "photourls", label: LABELS.photourls, ...photos });
+      continue;
+    }
+    if (key === "working_hours") {
+      const was = weekWords(from);
+      const now = weekWords(to);
+      if (was || now) {
+        (was || now).forEach(({ day }, i) => {
+          const sides = { from: before ? was?.[i].words ?? "" : null, to: after ? now?.[i].words ?? "" : null };
+          if (sides.from !== sides.to) out.push({ field: `working_hours.${day}`, label: day, ...sides });
+        });
+        continue;
+      }
+    }
+    const was = entriesOf(key, from, names);
+    if (was) {
+      const now = entriesOf(key, to, names);
+      if (sameEntries(was, now)) continue;
+      out.push({ field: key, label: LABELS[key], from: before ? was.join(", ") : null, to: after ? now.join(", ") : null, from_list: was, to_list: now });
+      continue;
+    }
     if (before && after && same(from, to)) continue;
-    const change = { field: key, label: LABELS[key] || key, from: before ? show(word(key, from)) : null, to: after ? show(word(key, to)) : null };
+    const change = { field: key, label: LABELS[key] || key, from: before ? show(word(key, from), limit) : null, to: after ? show(word(key, to), limit) : null };
     if (space && (key === "live_date" || key === "acceptWaiver")) {
       change.from_space_time = spaceTime(from, space, "sydney");
       change.to_space_time = spaceTime(to, space, "sydney");
@@ -145,8 +199,25 @@ const changesOf = (raw, space) => {
     out.push(change);
   }
   /* A create or delete stores the whole row; the list says so instead of 60 lines. */
-  if (!before || !after) return out.filter((x) => (x.from || x.to) && LABELS[x.field]).slice(0, 25);
+  if (!before || !after) return out.filter((x) => (x.from || x.to) && LABELS[x.field.split(".")[0]]).slice(0, 25);
   return out;
+};
+
+/**
+ * Reads the names of the choices the given entries mention.
+ *
+ * @param {object[]} rows - The page's log rows.
+ * @returns {Promise<Map<number, string>>} The names by id; empty when no entry needs them or they cannot be read.
+ */
+const choiceNames = async (rows) => {
+  if (!rows.some((r) => NAMED.some((field) => JSON.stringify(r.changes ?? "").includes(field)))) return new Map();
+  try {
+    return new Map((await queries.lookups()).map((l) => [Number(l.id), String(l.lookupvalue ?? "").trim()]));
+  } catch (error) {
+    /* The history is still worth reading with "Choice 38" in it. */
+    console.error(`[spaces] choice names could not be read for the history: ${error.message}`);
+    return new Map();
+  }
 };
 
 const appHistory = async (space, q, revealed = false) => {
@@ -164,6 +235,7 @@ const appHistory = async (space, q, revealed = false) => {
   /* CHANGE-2820 - hidden: the main table's masked surname, and the sign-in store is not asked. After the code the
      surnames are read as a list's are (identity.forList, owner 4 Dec 2026); one still being read stays masked. An
      admin's change names the admin as kept in its metadata - a masked copy too - so the admin is read with them. */
+  const names = await choiceNames(rows);
   const metas = rows.map((r) => parse(r.metadata) || {});
   const adminOf = (r, meta) => (r.actor_role === "system" && meta.admin_name ? Number(meta.admin_id) || null : null);
   const admins = rows.map((r, i) => adminOf(r, metas[i])).filter(Boolean);
@@ -184,7 +256,7 @@ const appHistory = async (space, q, revealed = false) => {
         action_label: ACTIONS[r.action] || r.action,
         who: { id: r.user_id ? Number(r.user_id) : null, name, role: ROLES[r.actor_role] || r.actor_role },
         summary: toDisplayText(r.summary, { singleLine: true }),
-        changes: changesOf(r.changes, space),
+        changes: changesOf(r.changes, space, names),
       };
     }),
     total: Number(n),

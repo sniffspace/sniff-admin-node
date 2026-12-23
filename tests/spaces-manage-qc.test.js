@@ -243,8 +243,9 @@ test("history shows what changed field by field, in plain words, without noise c
   );
   const review = history.changesOf([{ old: { status: "1", avg_rating: 4.2 }, new: { status: "0", avg_rating: 4.5 } }]);
   assert.deepEqual(review.map((c) => [c.label, c.from, c.to]), [["Status", "Shown", "Hidden"], ["Rating", "4.2", "4.5"]]);
-  const long = history.changesOf([{ old: { longdesc: "a".repeat(400) }, new: { longdesc: "b".repeat(400) } }]);
-  assert.equal(long[0].to.length, 301, "300 characters and an ellipsis");
+  const long = history.changesOf([{ old: { longdesc: "a".repeat(6000) }, new: { longdesc: "b".repeat(6000) } }]);
+  assert.equal(long[0].to.length, 5001, "an edit keeps 5,000 characters, then an ellipsis");
+  assert.equal(history.changesOf({ new: { longdesc: "b".repeat(400) } })[0].to.length, 301, "a new row is summed up: 300 characters and an ellipsis");
   assert.deepEqual(history.changesOf("not json"), []);
   assert.deepEqual(history.changesOf(null), []);
   assert.equal(history.changesOf([{ old: { longdesc: "a<br>b" }, new: { longdesc: "c" } }])[0].from, "a b", "stored markup is shown as text");

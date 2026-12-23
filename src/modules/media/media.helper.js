@@ -84,7 +84,7 @@ async function list(q, paging) {
     Object.assign(replacements, found.replacements);
   }
   if (q.status === "enabled") where.push("status = '1'");
-  if (q.status === "disabled") where.push("status <> '1'");
+  if (q.status === "disabled") where.push("(status IS NULL OR status <> '1')");
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const column = SORTS[paging.sort] || "id";
   const dir = paging.order === "asc" ? "ASC" : "DESC";

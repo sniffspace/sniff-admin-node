@@ -1,5 +1,6 @@
 const { queries } = require("./customers.queries");
 const { dayOrNull } = require("../../helpers/db-date.helper");
+const { offsetLabel } = require("../../helpers/space-time.helper");
 const { getBookingStartContext, parseTime12Hour } = require("../bookings/app/cancelRules");
 const { australianStoredOffset, resolveBookingTimeZoneOffsetMinutes } = require("../spaces/calendar/app/services/spaceTimezone.service");
 
@@ -58,7 +59,7 @@ function displayVisit({ row, day, from, zone, instant }) {
     label = zones.get(region).formatToParts(instant).find(part => part.type === "timeZoneName").value;
     if (zone.source === "default") label += " (Sydney fallback)";
   } else {
-    label = `UTC+${String(Math.floor(zone.offsetMinutes / 60)).padStart(2, "0")}:${String(zone.offsetMinutes % 60).padStart(2, "0")}`;
+    label = offsetLabel(zone.offsetMinutes);
   }
   return {
     id: Number(row.id), booking_id: String(row.booking_id || row.id), space_id: Number(row.space_id) || null,

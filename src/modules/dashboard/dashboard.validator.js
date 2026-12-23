@@ -12,7 +12,7 @@ const day = (label) =>
   Joi.string()
     .trim()
     .custom((value, helpers) => (isRealDay(value) ? value : helpers.error("any.invalid")))
-    .messages({ "any.invalid": `${label} must be a real date (YYYY-MM-DD).`, "string.empty": `Choose a ${label.toLowerCase()}.` });
+    .messages({ "any.invalid": `${label} must be a real date (YYYY-MM-DD).`, "string.empty": `Choose a ${label.toLowerCase()}.`, "string.base": `Choose a ${label.toLowerCase()}.`, "any.required": `Choose a ${label.toLowerCase()}.` });
 
 const state = Joi.string()
   .trim()

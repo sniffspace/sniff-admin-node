@@ -65,7 +65,8 @@ module.exports = {
     user_id: id.messages({ "any.required": "Enter the account id." }),
     roll_id: Joi.number().integer().min(1).required().messages({ "any.required": "Choose a role.", "number.base": "Choose a role." }),
   }),
-  candidates: Joi.object({ search: Joi.string().trim().min(2).max(100).pattern(/^[^<>]+$/).required(), page: Joi.number().integer().min(1).max(10000) }),
+  candidates: Joi.object({ search: Joi.string().trim().min(2).max(100).pattern(/^[^<>]+$/).required()
+    .messages({ '*': 'Type at least 2 characters to search.', 'string.max': 'Search text is too long (100 characters at most).', 'string.pattern.base': 'The search cannot contain < or >.' }), page: Joi.number().integer().min(1).max(10000) }),
   verification: Joi.object({ email: verificationFields.email }),
   createAdmin: Joi.object({
     ...verificationFields,

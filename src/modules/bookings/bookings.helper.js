@@ -9,7 +9,7 @@ const { identity } = require("../../services/identity.service");
 const log = require("../../helpers/log.helper");
 const { positiveInt } = require("../../config/env");
 const { wallClock, dayStartUtc, siteDayOf } = require("../../helpers/clock.helper");
-const { spaceTime } = require("../../helpers/space-time.helper");
+const { spaceTime, offsetLabel } = require("../../helpers/space-time.helper");
 const { ledgerInstant } = require("../../helpers/ledger-clock.helper");
 const { messageInstant } = require("../chat/chat.helper");
 const { toDisplayText } = require("../../helpers/storedText.helper");
@@ -51,8 +51,7 @@ function bookingZone(raw) {
   const minutes = Number(zone);
   if (OFFSET_NAMES.has(minutes)) return OFFSET_NAMES.get(minutes);
   if (Math.abs(minutes) > 840) return "Unknown timezone";
-  const abs = Math.abs(minutes);
-  return minutes ? `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}` : "UTC";
+  return minutes ? offsetLabel(minutes) : "UTC";
 }
 
 const LOG_WORDS = Object.freeze({ 0: "Started", 1: "Booked", 2: "Payment cancelled", 3: "Cancelled", 4: "Completed" });

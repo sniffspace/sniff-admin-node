@@ -123,4 +123,4 @@ function monthGrid(month, calendar, bookings) {
   return { title: monthName.format(first), previous_month: shift(-1), next_month: shift(1), this_month: calendar.today.slice(0, 7), weeks };
 }
 
-module.exports = { blockPage, weekSummary, monthGrid };
+module.exports = { blockPage, weekSummary, monthGrid, blockDetails, timeLabel };
