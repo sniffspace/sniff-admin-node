@@ -52,7 +52,7 @@ function profitOf(feesCents, charge) {
  * @param {object} b - The booking row.
  * @param {object[]} dogs - The booking's dogs with their recorded cost.
  * @param {{external_cents: number, fee_cents: number|null}|null} [charge] - The payment provider's charge, passed
- *   only by the booking's own page; when it is passed (even as null) the summary also carries `profit`.
+ *   by the booking's own page and the refund popup's quote; when it is passed (even as null) the summary also carries `profit`.
  * @returns {object} The price summary.
  */
 function priceSummary(b, dogs, charge) {

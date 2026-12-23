@@ -18,7 +18,7 @@ test('automatic cancellation credit requires an explicit boolean opt-in', () => 
   }
 });
 
-test('refund preview prices each linked visit independently and deducts previous ledger movements', async t => {
+test('refund preview prices each linked visit independently, deducts previous ledger movements and carries each visit\'s actual profit', async t => {
   const main = { id: 17, booking_id: '50017', user_id: 2, space_owner_id: 8, booking_status: '1', total_price: 21, sub_total: 21, service_fee: 1, sniffspace_fee: 4 };
   const friend = { ...main, id: 18, booking_id: '50017B', ref_id: 17, user_id: 3, total_price: 6, sub_total: 6, sniffspace_fee: 1 };
   t.mock.method(cancellation, 'loadBooking', async () => main);
@@ -27,6 +27,9 @@ test('refund preview prices each linked visit independently and deducts previous
     assert.deepEqual(ids, [17, 50017, 18]);
     return [{ booking_id: 18, dog_name: 'Fern', dog_cost: 5 }, { booking_id: 50017, dog_name: 'Tilly', dog_cost: 20 }];
   });
+  /* The popup's price summary shows the actual profit, as the booking page does (owner, 23 Dec 2026): the parent
+     was paid by card with a synced fee, the friend's visit went through no payment provider. */
+  const chargeRead = t.mock.method(queries, 'providerCharge', async id => (id === 17 ? { external_cents: 2100, fee_cents: 71 } : { external_cents: 0, fee_cents: null }));
   t.mock.method(settlement, 'posted', async b => ({ netCredited: b.id === 17 ? 700 : 0, credits: [], hostDebits: new Set() }));
   t.mock.method(sequelize, 'query', async (sql, options = {}) => {
     if (/SELECT id, balance/.test(sql)) return [[{ id: 9, balance: '10.00' }]];
@@ -47,4 +50,7 @@ test('refund preview prices each linked visit independently and deducts previous
   assert.equal(linked.price_summary.rows[0].label, 'Fern');
   assert.equal(linked.price_summary.total_cents, 600);
   assert.equal(linked.guest.amount, 500);
+  assert.deepEqual(parent.price_summary.profit, { state: 'synced', provider_fee_cents: 71, profit_cents: 429 });
+  assert.deepEqual(linked.price_summary.profit, { state: 'none', provider_fee_cents: 0, profit_cents: 200 });
+  assert.deepEqual(chargeRead.mock.calls.map(call => call.arguments[0]).sort(), [17, 18]);
 });

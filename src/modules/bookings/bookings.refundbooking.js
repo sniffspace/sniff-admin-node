@@ -215,13 +215,16 @@ async function preview(id) {
   });
   const bookings = await Promise.all(eligible.map(async b => {
     const rules = settlement.amounts(b);
-    const [prior, [[guest]], [[host]], hostCredits, groupedDogs, card] = await Promise.all([
+    const [prior, [[guest]], [[host]], hostCredits, groupedDogs, card, charge] = await Promise.all([
       settlement.posted(b),
       sequelize.query("SELECT id, balance FROM dtm_dog_transaction WHERE userid = :id ORDER BY id DESC LIMIT 1", { replacements: { id: b.user_id } }),
       sequelize.query("SELECT id, balance FROM dtm_transaction WHERE userid = :id ORDER BY id DESC LIMIT 1", { replacements: { id: b.space_owner_id } }),
       settlement.hostRows(b),
       priceDogs,
       rules.giftCard > 0 ? settlement.giftCardState(b) : null,
+      /* What the payment provider charged, so the popup's price summary shows the actual profit as the booking
+         page does (owner, 23 Dec 2026). Read beside the others, so the popup waits no longer. */
+      queries.providerCharge(Number(b.id)),
     ]);
     const priorHostDebit = settlement.hostDebited(hostCredits, prior);
     /* The same figures the cancellation's automatic settlement uses (owner, 8 December 2026: no
@@ -236,7 +239,7 @@ async function preview(id) {
     const giftLeft = card ? Math.max(0, rules.giftCard - card.restored) : 0;
     const code = String(b.booking_id || b.id);
     const dogs = bookingKeys.get(b.id).flatMap(key => groupedDogs.get(key) || []).sort((a, b) => a.id - b.id);
-    return { id: Number(b.id), code, price_summary: priceSummary(b, dogs), fee_cents: cents(b.service_fee), total_cents: cents(b.total_price),
+    return { id: Number(b.id), code, price_summary: priceSummary(b, dogs, charge), fee_cents: cents(b.service_fee), total_cents: cents(b.total_price),
       guest: { account_id: Number(b.user_id), last_row_id: Number(guest?.id || 0), posted_cents: prior.netCredited, credits: prior.credits.map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(guest?.balance), amount: guestDue, recorded: guestDue === 0 && prior.netCredited > 0, description: "Refund for Space Booking ID " + code },
       host: { account_id: Number(b.space_owner_id), last_row_id: Number(host?.id || 0), posted_cents: priorHostDebit, credits: hostCredits.filter(row => row.type === "c" && !row.ownership_unconfirmed).map(row => ({ id: Number(row.id), amount_cents: cents(row.amount) })), balance: cents(host?.balance), amount: hostDue, recorded: !unclear && hostDue === 0 && priorHostDebit > 0, share_cents: rules.hostShare, held_cents: held, unclear, note: unclear ? settlement.COMPLETION_UNCLEAR : null, description: "Refund for booking ID " + code },
       /* The card's part of the refund, which goes back onto the card and never into the wallet; null when no gift card paid. */

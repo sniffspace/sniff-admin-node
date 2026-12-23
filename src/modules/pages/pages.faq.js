@@ -5,16 +5,28 @@ const { sequelize } = require("../../bootstrap/database");
 const response = require("../../helpers/response.helper");
 const log = require("../../helpers/log.helper");
 
-const text = (max) =>
+/**
+ * A required line of plain text, refused in plain words (the admin screen shows these under the field).
+ *
+ * @param {string} what - The field's everyday name, such as "question".
+ * @param {number} max - The longest text the column holds.
+ * @returns {Joi.StringSchema} The rule for that field.
+ */
+const text = (what, max) =>
   Joi.string()
     .trim()
     .min(1)
     .max(max)
     .pattern(/^[^<>]+$/)
-    .required();
+    .required()
+    .messages({
+      "*": `Please enter the ${what}.`,
+      "string.max": `The ${what} cannot be longer than ${max.toLocaleString("en-AU")} characters.`,
+      "string.pattern.base": `Enter the ${what} without angle brackets.`,
+    });
 const body = Joi.object({
-  question: text(255),
-  answer: text(10000),
+  question: text("question", 255),
+  answer: text("answer", 10000),
   enabled: Joi.boolean().strict().required(),
   token: Joi.string().hex().length(64).required(),
 });
