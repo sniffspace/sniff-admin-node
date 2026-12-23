@@ -6,10 +6,12 @@
 // old site's blocked dates. The app's code is run as the HOST (the row is the
 // host's), while its logs name the admin (calendar/actor.js) and nothing is sent.
 const lockHelper = require("../../../helpers/lock.helper");
+const { plainWords } = require("../../../middlewares/validate.middleware");
 const { sequelize } = require("../../../bootstrap/database");
 const actor = require("./calendar.actor");
 const appCalendar = require("./app/helpers/calendar.helper");
 const { saveCalendarSchema, sanitiseLegacySpecialWorkingHours, parseJsonBodyField } = require("./app/middlewares/calendar.validator");
+const { refusedBlock } = require("./calendar.blockRules");
 const { getOpenWeekdays } = require("./app/helpers/spaceCalendarGate.helper");
 const { resolveBookingTimeZoneOffsetMinutes, localDateKey } = require("./app/services/spaceTimezone.service");
 
@@ -46,6 +48,20 @@ const get = async (id) => {
   });
 };
 
+/**
+ * Reads the blocks a space has stored now, with old time spellings read as the app reads them.
+ *
+ * @param {number} id - Space primary key.
+ * @returns {Promise<object[]>} The stored blocks; empty when the space has no calendar yet.
+ */
+const storedBlocks = async (id) => {
+  const { Calendar } = require("./app/models");
+  const row = await Calendar.findOne({ where: { space_id: id }, order: [["id", "DESC"]] });
+  const kept = { blocks: row ? row.special_working_hours : [] };
+  parseJsonBodyField(kept, "blocks");
+  return Array.isArray(kept.blocks) ? sanitiseLegacySpecialWorkingHours(kept.blocks, id) : [];
+};
+
 /** Saves the calendar: the app's validation, then the app's save, as the host, logged as the admin. */
 const save = async (id, raw, admin) => {
   const s = await space(id);
@@ -57,10 +73,14 @@ const save = async (id, raw, admin) => {
   parseJsonBodyField(body, "special_working_hours");
   if ("special_working_hours" in body) body.special_working_hours = sanitiseLegacySpecialWorkingHours(body.special_working_hours, id);
   const { error, value } = saveCalendarSchema.validate(body);
-  if (error) return fail(400, "validation", error.details[0].message);
+  if (error) return fail(400, "validation", plainWords(error.details[0]));
 
+  const sent = Array.isArray(value.special_working_hours) ? value.special_working_hours : [];
   return lockHelper.withNamedLock(`space-lifecycle:${id}`, BUSY, () =>
     actor.runAs(admin, async () => {
+      /* The stored list is read only when something in the sent one needs it to be judged. */
+      const refused = refusedBlock(sent, []) && refusedBlock(sent, await storedBlocks(id));
+      if (refused) return fail(400, "validation", refused, { field: "special_working_hours" });
       const result = await appCalendar.createCalendarHelper({ ...value, space_id: id, user_id: Number(s.userid) });
       if (result.status !== "1") return fail(result.code || 400, result.type || "calendar", result.message);
       return ok(result.type === "create_calendar" ? "Calendar created." : "Calendar saved.", result.type, { created: result.type === "create_calendar" });

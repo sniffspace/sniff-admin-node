@@ -24,6 +24,7 @@ const { siteNow } = require("../../helpers/clock.helper");
 const { insertIdOf } = require("../finance/finance.helper");
 const { getRestrictedContentMessage } = require("../../helpers/privacyContent.rules");
 const log = require("../../helpers/log.helper");
+const { plainWords } = require("../../middlewares/validate.middleware");
 const s3 = require("../../services/s3.service");
 const { identity } = require("../../services/identity.service");
 const { readListingLimits } = require("../site-config/site-config.store");
@@ -421,7 +422,7 @@ const create = async (raw, actor) => {
   const { owner_id: ownerId, isdraft, acknowledge, client_request_id: requestId, ...fields } = raw;
   const isDraft = Boolean(isdraft);
   const { error, value: body } = require("./spaces.edit.validator").edit.validate({ ...fields, name: fields.name?.trim() || (isDraft ? "Untitled draft" : "") }, { abortEarly: false, convert: true });
-  if (error) return fail(400, "validation", error.details[0].message, { field: error.details[0].path.join(".") });
+  if (error) return fail(400, "validation", plainWords(error.details[0]), { field: error.details[0].path.join(".") });
   if (!isDraft && !acknowledge) return fail(400, "validation", "Please accept the host waiver before publishing.", { field: "acknowledge" });
   const [[owner]] = await sequelize.query("SELECT id FROM dtm_user WHERE id = :ownerId AND access_level = 'front' AND (is_deleted IS NULL OR is_deleted <> '1') LIMIT 1", { replacements: { ownerId } });
   if (!owner) return fail(404, "owner_missing", "Choose an existing customer to host this space.");

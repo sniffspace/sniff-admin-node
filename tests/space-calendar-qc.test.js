@@ -132,6 +132,75 @@ test("the app's validation and words: times, matching slots, overlaps, dates; ol
   }
 });
 
+test("a new block the editor refuses is refused here too; blocks already stored never stop a save", async () => {
+  const lockHelper = require("../src/helpers/lock.helper");
+  const { Calendar } = require("../src/modules/spaces/calendar/app/models");
+  const realLock = lockHelper.withNamedLock;
+  const realFind = Calendar.findOne;
+  lockHelper.withNamedLock = async (_k, _b, work) => work();
+  let reads = 0;
+  let stored = [];
+  let row = true;
+  Calendar.findOne = async () => {
+    reads += 1;
+    return row ? { special_working_hours: JSON.stringify(stored) } : null;
+  };
+  const sentToApp = [];
+  appCalendar.createCalendarHelper = async (data) => {
+    sentToApp.push(data);
+    return { status: "1", type: "update_calendar" };
+  };
+  const save = (list) => calendar.save(511, { special_working_hours: list }, { id: 1, user: { id: 1 } });
+  const DAY = { order: 0, allday: "1", specialdate: "2027-03-01", mark_as_close: 1, issingleday: 1 };
+  const HOURS_BLOCK = { order: 1, allday: "1", specialdate: "2027-03-02", mark_as_close: 0, issingleday: 1, start_time: "9:00 AM", end_time: "5:00 PM" };
+  const REPEATING_RANGE = { order: 2, allday: "2", specialdate: "2027-03-01", start_date: "2027-03-01", end_date: "2027-03-05", mark_as_close: 1, issingleday: 0 };
+  const REPEATS = "A repeating block is for one day of the week - choose a single date.";
+  const TWICE = "The block on 01/03/2027 is on the list twice. Remove one of them.";
+  try {
+    const ordinary = await save([DAY, HOURS_BLOCK]);
+    assert.equal(ordinary.status, "1", ordinary.message);
+    assert.equal(reads, 0, "an ordinary save asks the database nothing extra");
+
+    const refused = async (list, message) => {
+      const before = sentToApp.length;
+      const r = await save(list);
+      assert.equal(r.code, 400, JSON.stringify(list));
+      assert.equal(r.type, "validation");
+      assert.equal(r.message, message);
+      assert.deepEqual(r.data, { field: "special_working_hours" });
+      assert.equal(sentToApp.length, before, "nothing reaches the app's save");
+    };
+    await refused([REPEATING_RANGE], REPEATS);
+    await refused([DAY, { ...DAY, order: 5 }], TWICE);
+    /* The same block spelled another way is still the same block. */
+    await refused([HOURS_BLOCK, { ...HOURS_BLOCK, start_time: "09:00 am", end_time: "05:00 PM" }], "The block on 02/03/2027 is on the list twice. Remove one of them.");
+    /* A first calendar has no row to compare with: the rules are the same. */
+    row = false;
+    await refused([DAY, DAY], TWICE);
+    await refused([REPEATING_RANGE], REPEATS);
+    row = true;
+
+    /* What the old sites stored goes back as it was sent, twice or not. */
+    stored = [REPEATING_RANGE, DAY, DAY];
+    const kept = await save([REPEATING_RANGE, DAY, DAY, HOURS_BLOCK]);
+    assert.equal(kept.status, "1", kept.message);
+    assert.equal(sentToApp.at(-1).special_working_hours.length, 4);
+    /* A third copy is new. */
+    await refused([DAY, DAY, DAY], TWICE);
+
+    /* One day can hold several blocks: other hours, or the whole day beside some hours. */
+    const sameDay = await save([HOURS_BLOCK, { ...HOURS_BLOCK, start_time: "6:00 PM", end_time: "8:00 PM" }, { ...DAY, specialdate: HOURS_BLOCK.specialdate }]);
+    assert.equal(sameDay.status, "1", sameDay.message);
+
+    /* A one-day "range" that repeats is one day of the week. */
+    const oneDay = await save([{ ...REPEATING_RANGE, end_date: "2027-03-01" }]);
+    assert.equal(oneDay.status, "1", oneDay.message);
+  } finally {
+    lockHelper.withNamedLock = realLock;
+    Calendar.findOne = realFind;
+  }
+});
+
 test("the stand-ins: logs name the admin (never the host), no email for the live moment", async () => {
   const written = [];
   const realWrite = manage.writeSpaceLog;

@@ -125,7 +125,7 @@ test("switch on/off: only a real true/false is accepted", async () => {
     [{ active: "yes" }, "Switched on must be true or false."],
     [{ active: 1 }, "Switched on must be true or false."],
     [{ active: "true" }, "Switched on must be true or false."],
-    [{ active: true, isdraft: 0 }, '"isdraft" is not allowed'],
+    [{ active: true, isdraft: 0 }, 'The isdraft field is not accepted here.'],
   ]) {
     const res = await admin.patch("/api/spaces/565/status", body);
     assert.equal(res.status, 400, JSON.stringify(body));
@@ -181,7 +181,7 @@ test("reviews: list filters and paging, hide/show with an optional reason (free-
     [{ visible: "0" }, "Shown must be true or false."],
     [{ visible: false, reason: "<script>" }, "The reason can't contain < or >."],
     [{ visible: false, reason: "a".repeat(501) }, "The reason can be up to 500 characters."],
-    [{ visible: false, status: "0" }, '"status" is not allowed'],
+    [{ visible: false, status: "0" }, 'The status field is not accepted here.'],
   ]) {
     const res = await admin.patch("/api/spaces/565/reviews/9", body);
     assert.equal(res.status, 400, JSON.stringify(body));
@@ -308,7 +308,7 @@ test("editing a review: the app's rules (1-5 in half stars, 2000 characters, no 
     [{ ...good, text: "<b>hi</b>" }, "The review can't contain < or >."],
     [{ ...good, text: "Message the SniffSpace admin" }, "“SniffSpace, admin” is not allowed here. Please use different wording."],
     [{ ...good, anonymous: "1" }, "Anonymous must be true or false."],
-    [{ ...good, user_id: 5 }, '"user_id" is not allowed'],
+    [{ ...good, user_id: 5 }, 'The user_id field is not accepted here.'],
   ]) {
     const res = await admin.put("/api/spaces/565/reviews/9", body);
     assert.equal(res.status, 400, JSON.stringify(body));
